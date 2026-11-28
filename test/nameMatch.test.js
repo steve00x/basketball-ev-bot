@@ -45,3 +45,16 @@ test('accented names never look like women\'s teams ("Kraków" is not "Krak W")'
   assert.equal(teamSimilarity('Arsenal W', 'Arsenal'), 0);   // a real women's side still never matches
   assert.ok(findRow({ home_team: 'Wisła Kraków', away_team: 'Motor Lublin', commence_time: T }, [{ home: 'Wisla Krakow', away: 'LKP Motor Lublin', start: new Date(T) }]));
 });
+
+test('NC = North Carolina, VMI = Virginia Military, Vitória SC = Guimarães (scan log 2026-11-28)', () => {
+  const cases = [
+    ['North Carolina A&T Aggies', 'Delaware St Hornets', 'NC A&T', 'Delaware State'],
+    ['Richmond Spiders', 'VMI Keydets', 'Richmond', 'Virginia Military'],
+    ['Vitória SC', 'CF Estrela', 'Guimaraes', 'Estrela Amadora'],
+    ['North Carolina Tar Heels', 'Duke Blue Devils', 'UNC Tar Heels', 'Duke'],
+  ];
+  for (const [h, a, bh, ba] of cases) {
+    assert.ok(findRow({ home_team: h, away_team: a, commence_time: T }, [{ home: bh, away: ba, start: new Date(T) }]), `${a} @ ${h} vs ${bh} v ${ba}`);
+  }
+  assert.ok(teamSimilarity('NC State Wolfpack', 'North Carolina A&T Aggies') < 0.75); // different schools stay apart
+});

@@ -15,7 +15,7 @@ const TOKEN_SYNONYMS = {
   atl: 'atletico', ath: 'athletic',
   // German / other short forms seen on Betika: "1. FC Cologne", "Borussia (MG)", "NW Wildcats", "RN Lions"
   cologne: 'koln', mg: 'monchengladbach', nw: 'northwestern', rn: 'rhein neckar', lions: 'lowen',
-  tenn: 'tennessee', unc: 'nc', nku: 'northern kentucky', utep: 'texas el paso',
+  tenn: 'tennessee', unc: 'north carolina', nc: 'north carolina', vmi: 'virginia military', nku: 'northern kentucky', utep: 'texas el paso',
   utsa: 'texas san antonio', uab: 'alabama birmingham', ucf: 'central florida', fiu: 'florida int',
 };
 
@@ -53,6 +53,8 @@ export const ALIASES = {
   'fenerbahce istanbul': 'fenerbahce', 'galatasaray istanbul': 'galatasaray', 'besiktas istanbul': 'besiktas',
   // NCAA
   'miami florida': 'miami hurricanes', 'miami fl': 'miami hurricanes',
+  // Portugal: Vitória SC is Vitória de Guimarães ("Guimaraes" on Betika)
+  'vitoria sc': 'vitoria guimaraes', 'vitoria de guimaraes': 'vitoria guimaraes', 'guimaraes': 'vitoria guimaraes',
   // Ice hockey
   'sport': 'vaasan sport', 'vaasan': 'vaasan sport', 'vaasa sport': 'vaasan sport',
   'asvel villeurbanne': 'asvel', 'ldlc asvel': 'asvel', 'baskonia vitoria': 'baskonia', 'kosner baskonia': 'baskonia',
