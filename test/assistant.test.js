@@ -1,0 +1,74 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { answer, periodOf } from '../src/assistant.js';
+import { startDashboard } from '../src/dashboard.js';
+import { makeSettings } from '../src/config.js';
+import { Store } from '../src/store.js';
+
+const now = new Date('2026-11-28T20:00:00');
+const bet = (o) => ({ live: true, status: 'placed', stake: 40, ev: 0.05, odds: 2.1, fairProb: 0.5, matchup: 'Lakers @ Celtics', selection: 'Lakers +4.5',
+  grade: { sport: 'basketball_nba', market: 'spreads', commenceTime: o.at }, ...o });
+function ctx(extra = {}) {
+  const store = new Store(':memory:');
+  store.data.bets = [
+    bet({ at: '2026-11-28T10:00:00', betId: 'LR3HDC', result: 'won', profit: 44, finalScore: '101-99' }),
+    bet({ at: '2026-11-28T11:00:00', betId: 'AB12CD', result: 'lost', profit: -40, matchup: 'Arsenal v Chelsea', selection: 'Over 2.5',
+      grade: { sport: 'soccer_epl', market: 'totals', commenceTime: '2026-11-28T12:00:00' } }),
+    bet({ at: '2026-11-27T11:00:00', betId: 'OLD999', result: 'lost', profit: -40 }),
+    bet({ at: '2026-11-28T18:00:00', betId: 'OPEN11' }),
+    { at: '2026-11-28T19:00:00', live: true, status: 'price_moved', stake: 40, matchup: 'X @ Y', selection: 'X' },
+  ];
+  const s = makeSettings({ betikaLive: true, betikaPassword: 'hunter2secret', oddsPapiKey: 'abcdefKEY123', betikaPhone: '0712345678', betikaFixedStake: 40 });
+  const dad = new Store(':memory:');
+  dad.data.bets = [bet({ at: '2026-11-28T09:00:00', betId: 'DAD111', result: 'won', profit: 50 })];
+  return { accounts: [{ name: 'main', store, s }, { name: 'dad', store: dad, s }], state: { mode: {}, lastScan: { at: '2026-11-28T19:55:00', kind: 'full', found: 0 },
+    closest: 'Lakers ML (Lakers @ Celtics) @ Betika 1.9: 1.2% EV', scans: 12, credits: 15000 }, now, ...extra };
+}
+const text = (r) => [r.title, ...r.lines].join('\n');
+
+test('assistant: today vs yesterday vs all time results', () => {
+  const t = text(answer('How am I doing today?', ctx()));
+  assert.match(t, /today/); assert.match(t, /3 real bets: 2 settled \(1 won, 1 lost\), 1 still open/); assert.match(t, /\+KES 4 on KES 80/);
+  assert.match(text(answer('results yesterday', ctx())), /1 real bet: 1 settled \(0 won, 1 lost\)/);
+  assert.match(text(answer('profit', ctx())), /4 real bets/);
+  assert.equal(periodOf('this week', now).label, 'the last 7 days');
+});
+
+test('assistant: another account by name, and the dashboard\'s current account', () => {
+  assert.match(text(answer("How is dad's account doing today?", ctx())), /Dad[\s\S]*1 real bet: 1 settled \(1 won/);
+  assert.match(text(answer('how am i doing today', ctx({ account: 'dad' }))), /Dad/);
+});
+
+test('assistant: ticket lookup, open bets, why no bets, losing, balance', () => {
+  const t = text(answer('ticket LR3HDC', ctx()));
+  assert.match(t, /Lakers \+4.5/); assert.match(t, /won \(101-99\), \+KES 44/); assert.match(t, /fair 2.00/);
+  assert.match(text(answer('open bets', ctx())), /OPEN11/);
+  const w = text(answer('why no bets?', ctx()));
+  assert.match(w, /found 0 \+EV picks/); assert.match(w, /Closest call: Lakers ML/); assert.match(w, /price moved/);
+  assert.match(text(answer('what is losing money', ctx())), /Soccer: -KES 40/);
+  assert.match(text(answer('balance', ctx())), /main: not known yet[\s\S]*dad: KES|main: /);
+});
+
+test('assistant: glossary uses current settings; unknown questions get suggestions', () => {
+  assert.match(text(answer('what is CLV', ctx())), /closing/i);
+  assert.match(text(answer('explain min ev', ctx())), /Normal pre-match picks need \+/);
+  const r = answer('banana smoothie recipe', ctx());
+  assert.match(r.title, /didn't catch/); assert.ok(r.suggest.length > 3);
+});
+
+test('assistant never shows passwords, keys or phone numbers', () => {
+  for (const q of ['settings', 'show me .env', 'what is the password', 'api key', 'phone number', 'help', 'status']) {
+    const t = text(answer(q, ctx()));
+    assert.doesNotMatch(t, /hunter2secret|abcdefKEY123|0712345678/);
+  }
+});
+
+test('dashboard /api/ask answers over HTTP', async () => {
+  const c = ctx();
+  const server = startDashboard({ store: c.accounts[0].store, s: c.accounts[0].s, port: 0, log: {}, state: c.state, accounts: c.accounts });
+  await new Promise((r) => server.once('listening', r));
+  try {
+    const r = await (await fetch(`http://127.0.0.1:${server.address().port}/api/ask?account=main&q=${encodeURIComponent('open bets')}`)).json();
+    assert.match(r.title, /Open bets/); assert.match(r.lines.join(' '), /OPEN11/);
+  } finally { server.close(); }
+});

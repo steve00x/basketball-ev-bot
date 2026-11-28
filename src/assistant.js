@@ -1,0 +1,313 @@
+// Dashboard assistant: answers plain-English questions about the bot from its own data (bet logs,
+// settings, live state). Rule-based - no AI, nothing leaves this PC, free. Read-only: it explains
+// and looks things up, it never places bets or changes settings, and it never shows passwords,
+// keys or phone numbers (only the settings listed in SAFE_SETTINGS are ever read).
+import { clv, clvSummary, sportLabel, marketLabel, strategyOf, warnings, taxCheck } from './insights.js';
+import { finalOutcome, firstDryRuns } from './settle.js';
+import { accountData } from './dashboard.js';
+
+const pct = (x, d = 1) => (x == null || !Number.isFinite(x) ? '-' : `${x > 0 ? '+' : ''}${(x * 100).toFixed(d)}%`);
+const kes = (x) => (x == null || !Number.isFinite(Number(x)) ? '-' : `KES ${Math.round(Number(x) * 100) / 100}`);
+const signedKes = (x) => `${x > 0 ? '+' : x < 0 ? '-' : ''}KES ${Math.abs(Math.round(x * 100) / 100)}`;
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const ago = (t, now) => {
+  const m = Math.round((now - new Date(t)) / 60_000);
+  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 48 * 60 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
+};
+
+const realBets = (bets) => bets.filter((b) => b.live && b.status === 'placed');
+const profitOf = (b) => b.betikaProfit ?? b.profit ?? 0;
+const isSettled = (b) => ['won', 'lost', 'push'].includes(finalOutcome(b));
+
+/** Which time window a question means: today, yesterday, this week, this month, or all time. */
+export function periodOf(q, now = new Date()) {
+  const day = new Date(now); day.setHours(0, 0, 0, 0);
+  if (/yesterday/.test(q)) return { label: 'yesterday', from: new Date(day - 86_400_000), to: day };
+  if (/today|tonight|this morning/.test(q)) return { label: 'today', from: day, to: null };
+  if (/week|7 days/.test(q)) return { label: 'the last 7 days', from: new Date(now - 7 * 86_400_000), to: null };
+  if (/month|30 days/.test(q)) return { label: 'the last 30 days', from: new Date(now - 30 * 86_400_000), to: null };
+  return { label: 'all time', from: null, to: null };
+}
+const inPeriod = (p) => (b) => {
+  const t = new Date(b.at);
+  return (!p.from || t >= p.from) && (!p.to || t < p.to);
+};
+
+function totals(list) {
+  const settled = list.filter(isSettled);
+  const staked = settled.reduce((t, b) => t + (b.stake ?? 0), 0);
+  const profit = settled.reduce((t, b) => t + profitOf(b), 0);
+  return {
+    n: list.length, settled: settled.length, staked, profit, roi: staked ? profit / staked : null,
+    won: settled.filter((b) => finalOutcome(b) === 'won').length, lost: settled.filter((b) => finalOutcome(b) === 'lost').length,
+    push: settled.filter((b) => finalOutcome(b) === 'push').length,
+    expected: settled.reduce((t, b) => t + (b.stake ?? 0) * (b.ev ?? 0), 0), open: list.filter((b) => !finalOutcome(b)).length,
+    clv: clvSummary(list),
+  };
+}
+
+function summaryLines(t) {
+  if (!t.n) return ['No real bets in this period.'];
+  const out = [`${plural(t.n, 'real bet')}: ${t.settled} settled (${t.won} won, ${t.lost} lost${t.push ? `, ${t.push} void` : ''}), ${t.open} still open.`];
+  if (t.settled) {
+    out.push(`Profit ${signedKes(t.profit)} on ${kes(t.staked)} staked (ROI ${pct(t.roi)}).`);
+    out.push(`Expected from the edge: ${signedKes(t.expected)}. ${luck(t)}`);
+  }
+  if (t.clv.n) out.push(`CLV ${pct(t.clv.avg)} average, ${Math.round(t.clv.beat * 100)}% beat the closing price (${t.clv.n} bets with a close).`);
+  return out;
+}
+
+function luck(t) {
+  if (t.settled < 30) return `Only ${t.settled} settled - too few to judge; results swing a lot until a few hundred.`;
+  const diff = t.profit - t.expected;
+  if (Math.abs(diff) < t.staked * 0.03) return 'Results are close to what the edge predicts.';
+  return diff > 0 ? 'Running above expectation (good luck so far).' : 'Running below expectation - CLV tells you whether the bets are still good.';
+}
+
+/** Group settled real bets by a label and rank them by profit. */
+function ranked(list, labelOf) {
+  const by = new Map();
+  for (const b of list.filter(isSettled)) {
+    const k = labelOf(b);
+    if (!by.has(k)) by.set(k, []);
+    by.get(k).push(b);
+  }
+  return [...by].map(([k, l]) => ({ k, ...totals(l) })).sort((a, b) => a.profit - b.profit);
+}
+const rankLine = (r) => `${r.k}: ${signedKes(r.profit)} from ${plural(r.settled, 'bet')} (ROI ${pct(r.roi)}${r.clv.n ? `, CLV ${pct(r.clv.avg)}` : ''})`;
+
+// Only these settings are ever read, so passwords, keys and phone numbers can't be shown.
+const SAFE_SETTINGS = ['betikaLive', 'liveBetting', 'liveBetsLive', 'soccer', 'sports', 'minEv', 'altTotals', 'altTotalsMinEv', 'teamTotals',
+  'teamTotalsMinEv', 'liveMinEv', 'liveMaxEv', 'soccerModelMinEv', 'betikaFixedStake', 'betikaMinStake', 'betikaMaxStake', 'kellyFraction',
+  'betikaMaxBetsPerDay', 'betikaDailyStakeLimit', 'winningsTax', 'strategyGuard', 'guardMinClv', 'guardMinBets', 'guardWindow', 'steam', 'openers',
+  'fastScanMinutes', 'fastScanSports', 'pollSeconds', 'livePollSeconds', 'maxHoursToStart', 'minDecimalOdds', 'maxDecimalOdds', 'periodMarkets'];
+const safe = (s = {}) => Object.fromEntries(SAFE_SETTINGS.filter((k) => k in s).map((k) => [k, s[k]]));
+
+function glossary(s) {
+  return [
+    [/\bclv\b|closing line|closing price/, 'CLV (closing line value)', [
+      'How much better your odds were than the sharp (Pinnacle) fair price just before the game started.',
+      'Positive CLV over many bets is the best early sign the bot has a real edge - it shows up long before profit does.',
+      `The strategy guard pauses a strategy whose average CLV falls below ${pct(s.guardMinClv)} over its last ${s.guardWindow ?? '-'} picks.`]],
+    [/min.?ev|minimum/, 'Minimum EV', [
+      `Normal pre-match picks need ${pct(s.minEv)}; alternative totals ${pct(Math.max(s.altTotalsMinEv ?? 0, s.minEv ?? 0))}; team totals ${pct(Math.max(s.teamTotalsMinEv ?? 0, s.minEv ?? 0))};`
+        + ` soccer goals-model ${pct(Math.max(s.soccerModelMinEv ?? 0, s.minEv ?? 0))}; in-play ${pct(Math.max(s.liveMinEv ?? 0, s.minEv ?? 0))}.`,
+      'Model-priced picks need more because the model is less certain than a direct sharp price.']],
+    [/\bev\b|expected value|edge/, 'EV (expected value)', [
+      'The average profit per shilling staked if the bet were made many times: Betika odds (after tax) x fair win chance - 1.',
+      `The bot bets only when EV is at least ${pct(s.minEv)} (MIN_EV). +4% EV on KES 40 means about KES 1.60 expected profit, not a sure win.`]],
+    [/fair|devig|pinnacle|sharp/, 'Fair odds', [
+      "Pinnacle's prices with their margin removed (devig). Pinnacle is the sharpest bookmaker, so its price is the best estimate of the true chance.",
+      'The bot compares Betika/OdiBets odds against that fair price.']],
+    [/alt(ernative)? totals?/, 'Alternative totals', ['Over/under lines Pinnacle does not price directly; the bot prices them from the main line with a model.',
+      `They are ${s.altTotals ? 'on' : 'off'} (min EV ${pct(Math.max(s.altTotalsMinEv ?? 0, s.minEv ?? 0))}).`]],
+    [/team totals?/, 'Team totals', ["One team's points over/under, priced from the game total and spread.", `They are ${s.teamTotals ? 'on' : 'off'}.`]],
+    [/steam/, 'Steam', ['A sharp price that moved fast (sharp money). The bot bets the Betika price before Betika catches up.', `Steam following is ${s.steam ? 'on' : 'off'}.`]],
+    [/opener/, 'Openers', ['New Betika listings and price changes, checked quickly - new lines are often the softest.', `Openers watch is ${s.openers ? 'on' : 'off'}.`]],
+    [/dry.?run/, 'Dry run', ['The bot finds and checks the bet but never sends it. Dry runs are tracked like real bets, so you see how a strategy would do without risking money.']],
+    [/guard|paused strateg/, 'Strategy guard', ['Each strategy is judged on its own recent picks. One with no edge (low CLV pre-match, or winning far less than fair odds predict in play) switches to dry runs only.',
+      'It resumes by itself when its picks improve.']],
+    [/kelly|fixed stake|stake size|how much.*(stake|bet)/, 'Stake', [s.betikaFixedStake ? `Fixed stake: KES ${s.betikaFixedStake} per bet (BETIKA_FIXED_STAKE).`
+      : `Kelly staking: ${s.kellyFraction ?? '-'} of the Kelly amount, between KES ${s.betikaMinStake ?? '-'} and ${s.betikaMaxStake ?? '-'}.`,
+    `Daily limits: ${s.betikaMaxBetsPerDay ?? '-'} bets and KES ${s.betikaDailyStakeLimit ?? '-'}.`]],
+    [/\btax\b/, 'Winnings tax', [`The bot assumes Betika withholds ${Math.round((s.winningsTax?.betika ?? 0) * 100)}% of winnings and includes it in every EV.`,
+      'The tax check compares that with what Betika actually withheld on your settled bets - ask "tax check".']],
+    [/in.?play|live bet/, 'In-play betting', [`Live betting is ${s.liveBetting ? (s.liveBetsLive && s.betikaLive ? 'on with real money' : 'on as dry runs') : 'off'}.`,
+      'Safety checks: the score must match, the price is re-checked just before betting, and very high EV is treated as a stale price and skipped.']],
+    [/fast scan/, 'Fast scans', [s.fastScanMinutes > 0 ? `Extra scans within ${s.fastScanMinutes} min of ${(s.fastScanSports ?? []).join('/')} games, when prices move most.` : 'Fast scans are off (FAST_SCAN_MINUTES=0).']],
+    [/roi/, 'ROI', ['Profit divided by total staked. +3% ROI means KES 3 profit per KES 100 bet.']],
+  ];
+}
+
+const EXAMPLES = ['How am I doing today?', 'Why no bets?', 'What is losing money?', 'Which sport is best?', 'Balance', 'Open bets',
+  'Any problems?', 'Strategies', 'What is CLV?', 'Settings', 'Tax check', 'Last scan', 'Ticket LR3HDC', "How is dad's account doing?"];
+
+/**
+ * Answer one question. ctx: { accounts: [{ name, store, s }], state, account, now }.
+ * Returns { title, lines: [string], suggest: [string] }.
+ */
+export function answer(question, ctx) {
+  const q = String(question ?? '').toLowerCase().replace(/[’']/g, "'").trim().slice(0, 300);
+  const now = ctx.now ?? new Date();
+  const accounts = ctx.accounts ?? [];
+  if (!accounts.length) return { title: 'No data', lines: ['The bot has no accounts loaded yet.'], suggest: [] };
+  const named = accounts.find((a) => a.name !== 'main' && new RegExp(`\\b${a.name}('?s)?\\b`).test(q))
+    ?? (/\b(main|my) account\b/.test(q) ? accounts[0] : null);
+  const acc = named ?? accounts.find((a) => a.name === ctx.account) ?? accounts[0];
+  const d = accountData(accounts, acc.name, ctx.state ?? {}, now);
+  const s = acc.s ?? {};
+  const bets = acc.store?.data?.bets ?? [];
+  const who = acc.name === 'main' ? 'Main account' : `${acc.name[0].toUpperCase()}${acc.name.slice(1)}`;
+  const reply = (title, lines, suggest = []) => ({ title: `${title}${accounts.length > 1 ? ` - ${who}` : ''}`, lines, suggest });
+  const has = (re) => re.test(q);
+
+  if (!q || has(/^(help|hi|hello|hey|menu|\?)\b|what can you/)) {
+    return { title: 'Ask me about the bot', lines: ['I answer from your bet log, settings and the bot\'s live state. I can\'t place bets or change settings.',
+      'Try one of these:'], suggest: EXAMPLES };
+  }
+
+  // a ticket number (e.g. LR3HDC) or "bet on <team>"
+  const ticket = q.match(/\b([a-z0-9]{6})\b/g)?.map((t) => t.toUpperCase()).find((t) => /\d/.test(t) && /[A-Z]/.test(t) && bets.some((b) => b.betId === t));
+  if (ticket) return reply(`Ticket ${ticket}`, betLines(bets.find((b) => b.betId === ticket), now));
+
+  if (has(/balance|money left|how much (do i have|is left)/)) {
+    const lines = accounts.map((a) => {
+      const x = accountData(accounts, a.name, ctx.state ?? {}, now);
+      return `${a.name}: ${x.balance != null ? `${kes(x.balance)} (${x.balanceSource === 'read' ? 'read from the site' : 'after the last bet'}, ${ago(x.balanceAt, now)})` : 'not known yet'}`;
+    });
+    return { title: 'Balance', lines: [...lines, 'Balances refresh at start-up, hourly, and after every confirmed bet.'], suggest: ['Why no bets?'] };
+  }
+
+  if (has(/why.*(no|not|n't|zero|few).*(bet|placing|betting)|not (placing|betting)|no bets|nothing (placed|happening)/)) {
+    return reply('Why no bets', whyNoBets(d, s, bets, now), ['Last scan', 'Any problems?', 'What is min EV?']);
+  }
+
+  if (has(/problem|warning|issue|wrong|error|alert|mismatch/)) {
+    const w = d.warnings;
+    if (!w.length) return reply('Problems', ['Nothing needs a look right now.']);
+    return reply('Problems', w.map((x) => `${x.level === 'critical' ? 'URGENT' : 'Check'}: ${x.title} - ${x.detail}`));
+  }
+
+  if (has(/\btax check|tax.*(right|correct|withheld)/)) {
+    const t = taxCheck(bets);
+    const set = Math.round((s.winningsTax?.betika ?? 0) * 100);
+    if (!t) return reply('Tax check', [`The bot assumes ${set}% tax. No settled bets with Betika's tax figures yet to compare.`]);
+    return reply('Tax check', [`Betika withheld ${Math.round(t.rate * 100)}% of winnings (median of ${plural(t.n, 'bet')}); the bot assumes ${set}%.`,
+      Math.abs(t.rate * 100 - set) <= 2 ? 'They match.' : `They differ - set BETIKA_WINNINGS_TAX=${Math.round(t.rate * 100) / 100} in .env and restart.`]);
+  }
+
+  if (has(/strateg|paused/)) {
+    const pool = [...realBets(bets), ...firstDryRuns(bets)];
+    const rows = ranked(pool, strategyOf).reverse();
+    const paused = Object.entries(ctx.state?.pausedStrategies ?? {});
+    const lines = rows.length ? rows.map((r) => `${rankLine(r)}${paused.some(([k]) => k === r.k) ? ' - PAUSED (dry runs only)' : ''}`)
+      : ['No settled bets per strategy yet.'];
+    if (paused.length) lines.push(...paused.filter(([k]) => !rows.some((r) => r.k === k)).map(([k, why]) => `${k}: PAUSED - ${why}`));
+    lines.push('Counts real bets and dry runs together, as the strategy guard does.');
+    return reply('Strategies', lines, ['What is the strategy guard?']);
+  }
+
+  if (has(/los(ing|e|t) (money|most)|worst|bleed|which.*los/)) {
+    const list = realBets(bets).filter(inPeriod(periodOf(q, now)));
+    const lines = [];
+    for (const [name, fn] of [['sport', sportLabel], ['market', marketLabel], ['strategy', strategyOf]]) {
+      const r = ranked(list, fn).filter((x) => x.profit < 0).slice(0, 3);
+      if (r.length) lines.push(`By ${name}: ${r.map(rankLine).join('; ')}`);
+    }
+    if (!lines.length) return reply('Losing', ['Nothing is losing money on settled real bets in this period.']);
+    lines.push('A loss over few bets is usually variance; check CLV - positive CLV means the bets are good and the losses should even out.');
+    return reply('Losing', lines, ['Strategies', 'What is CLV?']);
+  }
+
+  if (has(/best|winning|most profit|which (sport|market)|by sport|by market|breakdown/)) {
+    const list = realBets(bets).filter(inPeriod(periodOf(q, now)));
+    const lines = [];
+    for (const [name, fn] of [['sport', sportLabel], ['market', marketLabel]]) {
+      const r = ranked(list, fn).reverse();
+      if (r.length) lines.push(`By ${name}: ${r.slice(0, 5).map(rankLine).join('; ')}`);
+    }
+    return reply('Best', lines.length ? lines : ['No settled real bets in this period yet.'], ['What is losing money?']);
+  }
+
+  if (has(/open bet|pending|unsettled|running|waiting/)) {
+    const open = realBets(bets).filter((b) => !finalOutcome(b));
+    if (!open.length) return reply('Open bets', ['No open real bets.']);
+    return reply('Open bets', [`${plural(open.length, 'open bet')}, ${kes(open.reduce((t, b) => t + (b.stake ?? 0), 0))} staked:`,
+      ...open.slice(-10).reverse().map((b) => `${b.selection} (${b.matchup}) @ ${b.odds ?? b.expectedOdds}, ${kes(b.stake)}${b.betId ? `, ticket ${b.betId}` : ''}`)]);
+  }
+
+  if (has(/last scan|scanning|credits|next scan|is it (running|working|alive)|status/)) {
+    const st = ctx.state ?? {};
+    return reply('Scanning', [
+      st.lastScan ? `Last scan ${ago(st.lastScan.at, now)} (${st.lastScan.kind}), ${plural(st.lastScan.found ?? 0, '+EV pick')} found.` : 'No scan yet since the bot started.',
+      st.nextScan?.at ? `Next scan ${new Date(st.nextScan.at) > now ? `in ${Math.max(1, Math.round((new Date(st.nextScan.at) - now) / 60_000))} min` : 'is due now'}.` : '',
+      st.closest ? `Closest call: ${st.closest}.` : '',
+      st.credits != null ? `The Odds API credits left: ${st.credits}.` : '',
+      `${st.scans ?? 0} scans since start-up${st.startedAt ? ` (${ago(st.startedAt, now)})` : ""}.`].filter(Boolean));
+  }
+
+  if (has(/setting|config|\.env|what is (on|off)|enabled/)) {
+    const x = safe(s);
+    return reply('Settings', [
+      `Real money: ${x.betikaLive ? 'ON' : 'off (dry runs)'}. Live betting: ${x.liveBetting ? (x.liveBetsLive && x.betikaLive ? 'real' : 'dry run') : 'off'}. Soccer: ${x.soccer === false ? 'off' : 'on'}.`,
+      `Sports: ${(x.sports ?? []).join(', ') || '-'}.`,
+      `Min EV ${pct(x.minEv)}; alt totals ${x.altTotals ? 'on' : 'off'}; team totals ${x.teamTotals ? 'on' : 'off'}; steam ${x.steam ? 'on' : 'off'}; openers ${x.openers ? 'on' : 'off'}; strategy guard ${x.strategyGuard ? 'on' : 'off'}.`,
+      `Stake ${x.betikaFixedStake ? `KES ${x.betikaFixedStake} fixed` : `Kelly x${x.kellyFraction}`}; max ${x.betikaMaxBetsPerDay} bets / KES ${x.betikaDailyStakeLimit} a day; odds ${x.minDecimalOdds ?? '-'}-${x.maxDecimalOdds ?? '-'}.`,
+      `Tax assumed: ${Math.round((x.winningsTax?.betika ?? 0) * 100)}%.`,
+      'Change these in .env and restart the bot. (Passwords and keys are never shown here.)']);
+  }
+
+  for (const [re, title, lines] of glossary(s)) if (has(/what('s| is| are| does)|explain|meaning|mean|define/) && re.test(q)) return reply(title, lines);
+
+  // "bet on lakers", "why did it bet arsenal"
+  const about = q.match(/(?:bet(?:s)? on|about|why did it bet|pick on|on the)\s+(.+?)\??$/)?.[1];
+  if (about && !has(/how am i|doing|profit/)) {
+    const words = about.split(/\s+/).filter((w) => w.length > 2);
+    const hits = bets.filter((b) => b.status === 'placed' || b.status === 'dry_run')
+      .filter((b) => words.every((w) => `${b.matchup} ${b.selection}`.toLowerCase().includes(w)));
+    if (hits.length) {
+      const b = hits.at(-1);
+      return reply(`Latest bet on "${about}"`, [...betLines(b, now), hits.length > 1 ? `${hits.length} bets match; this is the newest.` : '']
+        .filter(Boolean));
+    }
+  }
+
+  if (has(/how (am i|is|are)|doing|profit|result|won|win|lost|roi|record|perform|summary|report|today|yesterday|week|month/)) {
+    const p = periodOf(q, now);
+    const list = realBets(bets).filter(inPeriod(p));
+    const lines = summaryLines(totals(list));
+    const dry = firstDryRuns(bets).filter(inPeriod(p));
+    if (dry.length) {
+      const t = totals(dry);
+      lines.push(`Dry runs: ${plural(t.n, 'pick')}, ${t.settled ? `${signedKes(t.profit)} if they had been real (ROI ${pct(t.roi)})` : 'none settled yet'}.`);
+    }
+    return reply(`Results, ${p.label}`, lines, ['What is losing money?', 'Which sport is best?']);
+  }
+
+  for (const [re, title, lines] of glossary(s)) if (re.test(q)) return reply(title, lines);
+
+  return { title: "I didn't catch that", lines: ['I only know about this bot. Try one of these:'], suggest: EXAMPLES.slice(0, 8) };
+}
+
+function betLines(b, now) {
+  const odds = Number(b.odds ?? b.expectedOdds);
+  const fair = b.fairProb ? (1 - (b.pushProb ?? 0)) / b.fairProb : null;
+  const out = [`${b.selection} (${b.matchup})`,
+    `${b.live ? 'Real bet' : 'Dry run'}, ${b.status}${b.betId ? `, ticket ${b.betId}` : ''}, ${ago(b.at, now)}.`,
+    `Odds ${odds || '-'} vs fair ${fair ? fair.toFixed(2) : '-'} = EV ${pct(b.ev)}; stake ${kes(b.stake)}.`,
+    `Found by: ${strategyOf(b)}; market: ${marketLabel(b)}.`];
+  const r = finalOutcome(b);
+  if (r) out.push(`Result: ${r}${b.finalScore ? ` (${b.finalScore})` : ''}, ${signedKes(profitOf(b))}${b.mismatch ? ' - Betika and the final score disagree; Betika\'s result is counted' : ''}.`);
+  else out.push('Not settled yet.');
+  const c = clv(b);
+  if (c != null) out.push(`CLV ${pct(c)}: ${c > 0 ? 'the odds taken beat the closing price - a good bet whatever the result.' : 'the price got better after the bet (the market moved against it).'}`);
+  if (b.message && b.status !== 'placed') out.push(`Note: ${b.message}`);
+  return out;
+}
+
+function whyNoBets(d, s, bets, now) {
+  const out = [];
+  const st = d;
+  for (const w of d.warnings.filter((x) => x.level === 'critical')) out.push(`${w.title}: ${w.detail}`);
+  if (!s.betikaLive) out.push('Real money is OFF (BETIKA_LIVE=false) - picks are dry runs only.');
+  if (d.today.betLimit && d.today.placed >= d.today.betLimit) out.push(`The daily limit of ${d.today.betLimit} bets is reached; it resets at midnight.`);
+  if (d.today.stakeLimit && d.today.staked >= d.today.stakeLimit) out.push(`The daily stake limit of KES ${d.today.stakeLimit} is reached.`);
+  const stake = s.betikaFixedStake || s.betikaMinStake || 0;
+  if (d.balance != null && stake && d.balance < stake) out.push(`The balance (${kes(d.balance)}) is below one stake (KES ${stake}).`);
+  if (!st.lastScan) out.push('No scan has finished since the bot started - give it a minute.');
+  else {
+    out.push(`Last scan ${ago(st.lastScan.at, now)} found ${plural(st.lastScan.found ?? 0, '+EV pick')}.`);
+    if (!st.lastScan.found && st.closest) out.push(`Closest call: ${st.closest} - prices are being compared; none reached the minimum EV (${pct(s.minEv)}).`);
+  }
+  const today = bets.filter((b) => new Date(b.at) >= new Date(new Date(now).setHours(0, 0, 0, 0)));
+  const counts = {};
+  for (const b of today) counts[b.status] = (counts[b.status] ?? 0) + 1;
+  const parts = Object.entries(counts).map(([k, n]) => `${n} ${k.replace(/_/g, ' ')}`);
+  if (parts.length) out.push(`Today's attempts: ${parts.join(', ')}.`);
+  if (counts.price_moved) out.push('"price moved": Betika changed the odds before the bet went in, so it was skipped (that protects the edge).');
+  if (counts.rejected) out.push('"rejected": Betika refused the bet - see the message on the bet in the table.');
+  if (s.soccer === false) out.push('Soccer is switched off (SOCCER=false), so only basketball is scanned.');
+  if (!s.liveBetting) out.push('Live (in-play) betting is off.');
+  out.push('Quiet spells are normal: +EV prices appear mostly near game times and when lines move.');
+  return out;
+}

@@ -1,4 +1,5 @@
 // Local dashboard: http://localhost:3000 while the bot runs. Listens on 127.0.0.1 only.
+import { answer } from './assistant.js';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import os from 'node:os';
@@ -127,6 +128,14 @@ export function startDashboard({ store, s, port = 3000, log = console, state = b
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       return res.end(JSON.stringify(accountData(accts, url.searchParams.get('account'), state)));
     }
+    if (url.pathname === '/api/ask') {
+      if (reload) for (const a of accts) a.store.reload();
+      let out;
+      try { out = answer(url.searchParams.get('q'), { accounts: accts, state, account: url.searchParams.get('account') }); }
+      catch (e) { log.warn?.(`assistant: ${e.message}`); out = { title: 'Sorry', lines: ['Something went wrong answering that - try another question.'], suggest: [] }; }
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      return res.end(JSON.stringify(out));
+    }
     if (url.pathname === '/' || url.pathname === '/index.html') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       return res.end(PAGE);
@@ -187,11 +196,25 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
 .split{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:16px}.split h3{font-size:13px;margin:4px 0 6px;color:var(--mut);font-weight:600}
 .note{color:var(--mut);font-size:12px;margin-top:8px}
 .chart-empty{display:flex;align-items:center;justify-content:center;height:100%;color:var(--mut);text-align:center;padding:0 16px}
+.chat-log{display:grid;gap:10px;max-height:360px;overflow-y:auto;margin-bottom:10px}.chat-log:empty{display:none}
+.msg{padding:9px 12px;border-radius:10px;max-width:min(100%,640px);overflow-wrap:anywhere}.msg.me{justify-self:end;background:var(--accbg);color:var(--acc);font-weight:600}
+.msg.bot{background:var(--bg);border:1px solid var(--line)}.msg.bot .tt{font-weight:600;margin-bottom:4px}.msg.bot p{margin:3px 0}
+.chat-form{display:flex;gap:8px}.chat-form input{flex:1;min-width:0;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
+.chat-form button,.chips button{font:inherit;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);cursor:pointer}
+.chat-form button{padding:8px 14px;background:var(--acc);color:#fff;border-color:var(--acc);font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.chips button{font-size:12px;padding:4px 10px;border-radius:999px;color:var(--acc)}
 </style></head><body>
 <header><h1>EV Bot</h1><div class="seg" id="accts" role="group" aria-label="Betika account" hidden></div><div class="pills" id="pills"></div><div class="muted" id="updated"></div></header>
 <main>
 <section class="alerts" id="alerts" aria-live="polite"></section>
 <section class="tiles" id="tiles"></section>
+<section class="card" aria-label="Ask the bot">
+  <h2>Ask the bot</h2>
+  <div class="chat-log" id="chatlog" aria-live="polite"></div>
+  <form class="chat-form" id="chatform" autocomplete="off"><input id="chatq" maxlength="300" placeholder="e.g. Why no bets? How am I doing today? What is CLV?" aria-label="Your question"><button type="submit">Ask</button></form>
+  <div class="chips" id="chips"></div>
+  <div class="note">Answers come from your bet log, settings and the bot's live state, on this PC - no AI, nothing sent anywhere. It can't place bets or change settings.</div>
+</section>
 <section class="card">
   <div class="chart-head">
     <h2 style="margin:0">Profit over settled bets</h2>
@@ -241,6 +264,20 @@ function resultTile(k, r) {
 }
 const statusClass = (s) => s === 'placed' ? 'pos' : (s === 'rejected' || s === 'error' || s === 'unknown') ? 'neg' : 'muted';
 let account = (() => { try { return localStorage.getItem('evbot-account') || 'main'; } catch { return 'main'; } })();
+function chips(list) { const c = $('chips'); c.replaceChildren(); for (const q of list) { const b = el('button', q); b.type = 'button'; b.onclick = () => ask(q); c.append(b); } }
+async function ask(q) {
+  q = String(q || '').trim(); if (!q) return;
+  const log = $('chatlog'); log.append(el('div', q, 'msg me')); $('chatq').value = '';
+  let r; try { r = await (await fetch('/api/ask?account=' + encodeURIComponent(account) + '&q=' + encodeURIComponent(q), { cache: 'no-store' })).json(); }
+  catch { r = { title: 'Bot not reachable', lines: ['Is the bot running?'], suggest: [] }; }
+  const m = el('div', null, 'msg bot'); m.append(el('div', r.title, 'tt'));
+  for (const line of r.lines || []) m.append(el('p', line));
+  log.append(m); while (log.children.length > 40) log.firstChild.remove();
+  log.scrollTop = log.scrollHeight;
+  if (r.suggest && r.suggest.length) chips(r.suggest);
+}
+$('chatform').addEventListener('submit', (e) => { e.preventDefault(); ask($('chatq').value); });
+chips(['How am I doing today?', 'Why no bets?', 'Any problems?', 'What is losing money?', 'Balance', 'Open bets', 'What is CLV?', 'Help']);
 async function refresh() {
   let d; try { d = await (await fetch('/api/state?account=' + encodeURIComponent(account), { cache: 'no-store' })).json(); } catch { $('updated').textContent = 'bot not reachable'; return; }
   // account switch, shown only with more than one Betika account
