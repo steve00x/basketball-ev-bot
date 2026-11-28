@@ -45,6 +45,7 @@ Commands:
   login odibets  log in to OdiBets once in a visible window (session saved for the bot)
   balance     print the Betika account balance
   review      bad luck or bad prices? wins vs what the fair odds predicted
+  mismatches  bets where Betika's result and the final score disagree, with their details
   record BOOK record another sportsbook's odds requests to add it (odibets, sportpesa, or any with --url)
   periods     check Pinnacle's 1st half / quarter prices on The Odds API (a few credits)
   discover    visible browser that records Betika API calls to ./discover/
@@ -553,6 +554,28 @@ const commands = {
       }
       if (!res?.bookmakers?.length) console.log('  no prices for these markets from the sharp books yet (they often appear closer to tip-off)');
     }
+    return 0;
+  },
+
+  // Bets where Betika's result and the bot's own (final-score) grade disagree, with everything needed to see why
+  mismatches: async () => {
+    const show = (label, path) => {
+      if (!fs.existsSync(path)) return 0;
+      const bets = new Store(path, { log }).data.bets.filter((b) => b.mismatch);
+      for (const b of bets) {
+        const g = b.grade ?? {};
+        console.log(`\n[${label}] ticket ${b.betId}  ${b.matchup}  (game start ${g.commenceTime ?? '?'})`);
+        console.log(`  pick: ${b.selection}  | market ${g.market}${g.point != null ? ` line ${g.point}` : ''}${g.description ? ` team ${g.description}` : ''}${g.code ? ` code ${g.code}` : ''}  @ ${b.odds ?? b.expectedOdds}  stake ${b.stake}`);
+        console.log(`  final score (home-away, from The Odds API): ${b.finalScore ?? '?'}  -> bot graded: ${b.result}`);
+        console.log(`  Betika says: ${b.betikaStatus}${b.betikaStatusText ? ` ("${b.betikaStatusText}")` : ''}  payout ${b.betikaPayout ?? '-'}`);
+      }
+      return bets.length;
+    };
+    let n = show('main', s.storePath);
+    for (const name of s.betikaAccounts ?? []) {
+      try { n += show(name, accountSettings(s, name).storePath); } catch (e) { log.warn(e.message); }
+    }
+    console.log(n ? `\n${n} bet(s) to look at. Betika's result is the one counted in profit.` : 'no disagreements');
     return 0;
   },
 
