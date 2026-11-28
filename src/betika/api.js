@@ -182,15 +182,37 @@ export class BetikaAPI {
     Object.assign(this, { fetchImpl, timeoutMs });
   }
 
+  /**
+   * GET a Betika JSON reply, retrying twice (after 1.5 s, then 3 s) when it fails: an empty or cut-off
+   * reply ("Unexpected end of JSON input"), a timeout, a dropped connection or a 5xx/429 from Betika.
+   */
+  async getJson(url, { tries = 3, waitMs = 1500 } = {}) {
+    let last;
+    for (let i = 0; i < tries; i++) {
+      if (i) await new Promise((r) => setTimeout(r, waitMs * i));
+      try {
+        const res = await this.fetchImpl(url, { signal: AbortSignal.timeout(this.timeoutMs), headers: { accept: 'application/json' } });
+        if (!res.ok) {
+          last = new Error(`Betika API ${new URL(url).pathname}: HTTP ${res.status}`);
+          if (res.status < 500 && res.status !== 429) throw last; // a 4xx won't fix itself
+          continue;
+        }
+        return typeof res.text === 'function' ? JSON.parse(await res.text()) : await res.json();
+      } catch (e) {
+        if (e === last) throw e;
+        last = e;
+      }
+    }
+    throw last;
+  }
+
   async listing(subTypeId, { sportId = BASKETBALL_SPORT_ID, maxPages = 15, limit = 100 } = {}) {
     const all = [];
     for (let page = 1; page <= maxPages; page++) {
       const url = new URL(`${BETIKA_API}/matches`);
       Object.entries({ sport_id: sportId, sub_type_id: subTypeId, page, limit, sort_id: 1, period_id: ALL_UPCOMING_PERIOD, esports: false })
         .forEach(([k, v]) => url.searchParams.set(k, v));
-      const res = await this.fetchImpl(url, { signal: AbortSignal.timeout(this.timeoutMs), headers: { accept: 'application/json' } });
-      if (!res.ok) throw new Error(`Betika API ${url.pathname}: HTTP ${res.status}`);
-      const json = await res.json();
+      const json = await this.getJson(url);
       const rows = json.data ?? [];
       all.push(...rows);
       if (!rows.length || all.length >= Number(json.meta?.total ?? 0)) break;
@@ -237,9 +259,7 @@ export class BetikaAPI {
     const url = new URL(`${BETIKA_LIVE_API}/matches`);
     Object.entries({ page: 1, limit: 1000, sub_type_id: subTypes.join(','), sport: spec.betikaSportId, sort: 1 })
       .forEach(([k, v]) => url.searchParams.set(k, v));
-    const res = await this.fetchImpl(url, { signal: AbortSignal.timeout(this.timeoutMs), headers: { accept: 'application/json' } });
-    if (!res.ok) throw new Error(`Betika live API: HTTP ${res.status}`);
-    const rows = (await res.json()).data ?? [];
+    const rows = (await this.getJson(url, { waitMs: 1000 })).data ?? []; // live: shorter waits between tries
     const open = rows.filter((m) => m.bet_status === 'STARTED' && Number(m.active) === 1 && Number(m.sport_id) === spec.betikaSportId)
       .map((m) => ({ ...m, odds: (m.odds ?? []).filter((o) => Number(o.market_active) === 1)
         .map((o) => ({ ...o, odds: (o.odds ?? []).filter((x) => Number(x.odd_active) === 1 && Number(x.odd_value) > 1) })) }));

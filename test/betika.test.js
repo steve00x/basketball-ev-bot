@@ -288,3 +288,20 @@ test('readBalance: Betika account data first, then a header amount labelled Bala
   assert.equal(await c.readBalance({ waitMs: 0 }), null); // an unlabelled amount could be anything
   assert.equal(c.lastBalanceSources.length, 1);           // but it is reported, to find the right spot
 });
+
+test('Betika reads retry an empty or cut-off reply, a 5xx or a dropped connection; a 4xx fails at once', async () => {
+  const { BetikaAPI } = await import('../src/betika/api.js');
+  const replies = [{ ok: true, text: async () => '{"data":[{"x"' }, { ok: false, status: 503 }, { ok: true, text: async () => '{"data":[1,2],"meta":{"total":2}}' }];
+  let calls = 0;
+  const api = new BetikaAPI({ fetchImpl: async () => replies[calls++] });
+  assert.deepEqual(await api.getJson('https://api.betika.com/v1/uo/matches', { waitMs: 1 }), { data: [1, 2], meta: { total: 2 } });
+  assert.equal(calls, 3);
+  calls = 0;
+  const dropped = new BetikaAPI({ fetchImpl: async () => { calls++; throw new Error('fetch failed'); } });
+  await assert.rejects(dropped.getJson('https://api.betika.com/x', { waitMs: 1 }), /fetch failed/);
+  assert.equal(calls, 3);
+  calls = 0;
+  const bad = new BetikaAPI({ fetchImpl: async () => { calls++; return { ok: false, status: 404 }; } });
+  await assert.rejects(bad.getJson('https://api.betika.com/x', { waitMs: 1 }), /HTTP 404/);
+  assert.equal(calls, 1);
+});
