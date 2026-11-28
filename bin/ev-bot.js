@@ -43,6 +43,7 @@ Commands:
   odds [S]    print Betika's upcoming odds for sport S (default basketball)
   login       open a visible browser and log in to Betika (session is saved)
               --fresh: forget the saved session first (after changing the phone or password)
+              --remote: on a server with no screen, log in from your PC's Chrome through an SSH tunnel (docs/DIGITALOCEAN.md)
   login odibets  log in to OdiBets once in a visible window (session saved for the bot)
   balance     print the Betika account balance
   review      bad luck or bad prices? wins vs what the fair odds predicted
@@ -71,7 +72,7 @@ try {
   parsed = parseArgs({
     allowPositionals: true,
     options: {
-      once: { type: 'boolean' }, demo: { type: 'boolean' }, live: { type: 'boolean' }, account: { type: 'string' }, url: { type: 'string' }, fresh: { type: 'boolean' },
+      once: { type: 'boolean' }, demo: { type: 'boolean' }, live: { type: 'boolean' }, account: { type: 'string' }, url: { type: 'string' }, fresh: { type: 'boolean' }, remote: { type: 'boolean' },
       'min-ev': { type: 'string' }, env: { type: 'string', default: '.env' }, help: { type: 'boolean', short: 'h' },
     },
   });
@@ -682,6 +683,26 @@ const commands = {
   // login odibets: a visible OdiBets window to log in once (the session is saved for the bot)
   // login --fresh: forget the saved session first (after changing an account's phone or password)
   login: async () => {
+    // --remote (on a server with no screen): Chrome runs here without a window and you use it from
+    // your own PC's Chrome through an SSH tunnel - see docs/DIGITALOCEAN.md
+    const remote = opt.remote ? 9222 : null;
+    const remoteHelp = () => log.info('remote login: on your PC run  ssh -L 9222:localhost:9222 <user>@<server-ip>  then open chrome://inspect in Chrome,'
+      + ' click Configure, add localhost:9222, and click "inspect" under the page that appears. Log in there.');
+    if ((positionals[1] ?? '').toLowerCase() === 'odibets' && remote) {
+      if (opt.fresh) fs.rmSync(s.odibetsSessionDir, { recursive: true, force: true });
+      const site = new OdiBetsSite({ sessionDir: s.odibetsSessionDir, chromePath: s.chromePath, headless: true, log, debuggingPort: remote });
+      try {
+        await site.start();
+        remoteHelp();
+        log.info('waiting up to 15 min for the OdiBets login...');
+        for (let t = 0; !site.auth && t < 900 && !stopping; t++) await sleep(1000);
+        if (!site.auth) { log.warn('OdiBets: no login seen - try again'); return 1; }
+        await sleep(5000); // let the site finish saving the login
+        const b = await site.balance();
+        log[b.amount != null ? 'info' : 'warn'](b.amount != null ? `logged in to OdiBets, balance: KES ${b.amount} - session saved` : `OdiBets: ${b.reason}`);
+        return b.amount != null ? 0 : 1;
+      } finally { await site.close(); }
+    }
     if ((positionals[1] ?? '').toLowerCase() === 'odibets') {
       if (opt.fresh) fs.rmSync(s.odibetsSessionDir, { recursive: true, force: true });
       const site = new OdiBetsSite({ sessionDir: s.odibetsSessionDir, chromePath: s.chromePath, headless: false, log });
@@ -700,11 +721,12 @@ const commands = {
       log.info(`cleared the saved Betika session (${s.betikaSessionDir}) - logging in with the details in .env${opt.account ? `.${opt.account}` : ''}`);
     }
     return withBrowser(async (c) => {
-      log.info('complete any OTP/captcha in the browser window (3 min)...');
-      await c.ensureLoggedIn({ waitMs: 180_000 });
+      if (remote) remoteHelp();
+      log.info(`complete any OTP/captcha in the browser window (${remote ? 15 : 3} min)...`);
+      await c.ensureLoggedIn({ waitMs: remote ? 900_000 : 180_000 });
       log.info(`logged in, balance: ${await c.readBalance().catch(() => null) ?? 'unknown'} - session saved to ${s.betikaSessionDir}`);
       return 0;
-    }, { headless: false });
+    }, remote ? { headless: true, debuggingPort: remote } : { headless: false });
   },
 
   // Read the balance the way the bot does and show where on Betika's page it was found

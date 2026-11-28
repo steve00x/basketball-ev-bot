@@ -106,8 +106,9 @@ export function classifyBetResponse(httpStatus, body) {
 
 export class BetikaClient {
   constructor({ headless = true, sessionDir = '.betika-session', chromePath = '', selectorsFile = '',
-    phone = '', password = '', proxy = '', betResponseTimeoutMs = 20000, fetchImpl = globalThis.fetch, log = console, pageTimeoutMs = 30000 } = {}) {
-    Object.assign(this, { headless, sessionDir, chromePath, phone, password, proxy, betResponseTimeoutMs, fetchImpl, log, pageTimeoutMs });
+    phone = '', password = '', proxy = '', betResponseTimeoutMs = 20000, fetchImpl = globalThis.fetch, log = console, pageTimeoutMs = 30000,
+    debuggingPort = null } = {}) {
+    Object.assign(this, { headless, sessionDir, chromePath, phone, password, proxy, betResponseTimeoutMs, fetchImpl, log, pageTimeoutMs, debuggingPort });
     this.sel = loadSelectors(selectorsFile);
     this.browser = null;
     this.page = null;
@@ -120,6 +121,8 @@ export class BetikaClient {
       userDataDir: this.sessionDir, // keeps you logged in between runs
       executablePath: this.chromePath || undefined,
       defaultViewport: { width: 1366, height: 1000 },
+      // remote login on a server: Chrome's own debugging port (127.0.0.1 only), viewed through an SSH tunnel
+      ...(this.debuggingPort ? { debuggingPort: this.debuggingPort } : {}),
       args: ['--no-sandbox', ...(this.proxy ? [`--proxy-server=${this.proxy}`] : [])],
     });
     const [page] = await this.browser.pages();

@@ -74,15 +74,15 @@ export function toMarkets(game, sport, home, away) {
 
 /** OdiBets through a Chrome page on its own site. */
 export class OdiBetsSite {
-  constructor({ sessionDir = '.odibets-session', chromePath = '', headless = true, log = console, timeoutMs = 60000 } = {}) {
-    Object.assign(this, { sessionDir, chromePath, headless, log, timeoutMs });
+  constructor({ sessionDir = '.odibets-session', chromePath = '', headless = true, log = console, timeoutMs = 60000, debuggingPort = null } = {}) {
+    Object.assign(this, { sessionDir, chromePath, headless, log, timeoutMs, debuggingPort });
     this.browser = null; this.page = null;
   }
 
   async start() {
     if (this.page && this.browser?.connected) return this.page;
     this.browser = await puppeteer.launch({ headless: this.headless, userDataDir: this.sessionDir, executablePath: this.chromePath || undefined,
-      defaultViewport: { width: 1366, height: 1000 }, args: ['--no-sandbox'] });
+      defaultViewport: { width: 1366, height: 1000 }, args: ['--no-sandbox'], ...(this.debuggingPort ? { debuggingPort: this.debuggingPort } : {}) });
     const [page] = await this.browser.pages();
     this.page = page ?? (await this.browser.newPage());
     this.page.on('dialog', (d) => d.accept().catch(() => {}));

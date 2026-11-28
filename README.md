@@ -58,6 +58,11 @@ node bin/ev-bot.js scan         # keep scanning every POLL_SECONDS
    response reads as success (`classifyBetResponse` in `src/betika/client.js`). Send it to me if unsure.
 3. Then set `BETIKA_LIVE=true` with `BETIKA_MAX_STAKE=50`, and watch the first few bets in your Betika history.
 
+## Running it on a server (DigitalOcean)
+
+To run 24/7 without your laptop, see [docs/DIGITALOCEAN.md](docs/DIGITALOCEAN.md): a one-time setup script, a service that
+restarts by itself, remote login (`login --remote`), and the dashboard through an SSH link.
+
 ## Safety checks on every bet
 
 1. Not already bet, stake within KES `BETIKA_MIN_STAKE`–`BETIKA_MAX_STAKE`, under the daily count and stake limits.
