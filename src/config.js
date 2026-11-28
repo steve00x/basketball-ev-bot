@@ -99,6 +99,9 @@ export const DEFAULTS = Object.freeze({
   discordWebhookUrl: '',
   telegramBotToken: '',
   telegramChatId: '',
+  telegramChat: true,          // answer questions sent to the Telegram bot (from TELEGRAM_CHAT_ID only)
+  telegramReportTime: '23:30', // daily report time on this PC's clock; off = no report
+  telegramOpportunities: false, // also send every +EV opportunity to Telegram (many messages)
   // Betika
   // Tax on net winnings per book (Kenya: 20% withholding from 1 July 2026)
   winningsTax: { betika: 0.2 },
@@ -230,6 +233,9 @@ export function settingsFromEnv(dotenv = '.env', overrides = {}) {
     discordWebhookUrl: str('DISCORD_WEBHOOK_URL', ''),
     telegramBotToken: str('TELEGRAM_BOT_TOKEN', ''),
     telegramChatId: str('TELEGRAM_CHAT_ID', ''),
+    telegramChat: bool('TELEGRAM_CHAT', d.telegramChat),
+    telegramReportTime: str('TELEGRAM_REPORT_TIME', d.telegramReportTime),
+    telegramOpportunities: bool('TELEGRAM_OPPORTUNITIES', d.telegramOpportunities),
     winningsTax: { ...d.winningsTax, betika: num('BETIKA_WINNINGS_TAX', d.winningsTax.betika) },
     // MARKETS_SOCCER=h2h (etc.) overrides MARKETS for one sport, e.g. to halve soccer's credit cost.
     marketsBySport: Object.fromEntries(Object.keys(process.env)
@@ -364,6 +370,11 @@ export function validateSettings(s) {
   if (s.minEv > 0.5) fail(`MIN_EV=${s.minEv} looks wrong (it is a fraction: 0.02 means 2%)`);
   const tax = s.winningsTax?.betika ?? 0;
   if (!Number.isFinite(tax) || tax < 0 || tax >= 1) fail(`BETIKA_WINNINGS_TAX=${tax} must be between 0 and 0.99`);
+  const rt = String(s.telegramReportTime ?? '').trim();
+  if (rt && !/^(off|false|no|none)$/i.test(rt)) {
+    const m = rt.match(/^(\d{1,2})[:.](\d{2})$/);
+    if (!m || +m[1] > 23 || +m[2] > 59) fail(`TELEGRAM_REPORT_TIME=${rt} must be a time like 23:30 (24-hour clock), or off`);
+  }
   if (s.minDecimalOdds <= 1 || s.maxDecimalOdds <= s.minDecimalOdds) fail('MIN_DECIMAL_ODDS / MAX_DECIMAL_ODDS are invalid');
   return s;
 }

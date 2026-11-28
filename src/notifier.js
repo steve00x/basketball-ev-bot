@@ -40,7 +40,7 @@ export class Notifier {
     if (!opps.length) return;
     const msgs = opps.map(formatOpportunity);
     if (!this.quiet) for (const m of msgs) this.out.log(`${m}\n`);
-    await this.remote(msgs);
+    await this.remote(msgs, { opportunities: true });
   }
 
   /** Free-text message (bet results, halts) to remote channels. */
@@ -48,12 +48,13 @@ export class Notifier {
     await this.remote([text]);
   }
 
-  async remote(msgs) {
+  /** opportunities: lists of +EV picks go to Telegram only with TELEGRAM_OPPORTUNITIES=true (they are many). */
+  async remote(msgs, { opportunities = false } = {}) {
     const { discordWebhookUrl: discord, telegramBotToken: tgToken, telegramChatId: tgChat } = this.s;
     if (discord) {
       for (const c of chunks(msgs, 1900)) await this.post(discord, { content: `\`\`\`\n${c}\n\`\`\`` }, 'Discord');
     }
-    if (tgToken && tgChat) {
+    if (tgToken && tgChat && (!opportunities || this.s.telegramOpportunities)) {
       const url = `https://api.telegram.org/bot${tgToken}/sendMessage`;
       for (const c of chunks(msgs, 3900)) await this.post(url, { chat_id: tgChat, text: c }, 'Telegram');
     }

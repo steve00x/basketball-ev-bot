@@ -119,8 +119,110 @@ function glossary(s) {
   ];
 }
 
+// ---- "What if" questions: re-check past bets under a different rule ----------------------------
+
+const STOP_WORDS = new Set(['bet', 'bets', 'betting', 'the', 'on', 'a', 'any', 'all', 'market', 'markets', 'game', 'games', 'my', 'i', 'had', 'placing', 'picks', 'this', 'last', 'week', 'today', 'yesterday', 'month', 'days', 'was', 'were', 'instead', '7', '30', 'in', 'for', 'of']);
+const SYNONYMS = { live: 'in-play', inplay: 'in-play', football: 'soccer', overs: 'totals', unders: 'totals', over: 'totals', under: 'totals',
+  ml: 'winner', moneyline: 'winner', handicap: 'spreads', spread: 'spreads', props: 'goals', prematch: 'pre-match', ncaa: 'ncaab' };
+
+const words = (phrase) => phrase.toLowerCase().replace(/in[ -]play/g, 'inplay').replace(/pre[ -]match/g, 'prematch').split(/[^a-z0-9&-]+/)
+  .filter((w) => w && !STOP_WORDS.has(w)).map((w) => SYNONYMS[w] ?? w);
+
+/** True when every word of the phrase ("soccer totals", "live", "steam") describes the bet. */
+export function betMatches(b, phrase) {
+  const ws = words(phrase);
+  if (!ws.length) return false;
+  const text = [sportLabel(b), marketLabel(b), strategyOf(b), b.inPlay ? 'in-play' : 'pre-match', String(b.grade?.sport ?? '').replace(/_/g, ' '),
+    b.grade?.market === 'spreads' ? 'spreads handicap' : ''].join(' ').toLowerCase();
+  return ws.every((w) => text.includes(w.length > 4 && w.endsWith('s') ? w.slice(0, -1) : w));
+}
+
+const NUM = String.raw`(\d+(?:[.,]\d+)?)`;
+const PERIOD_WORDS = /\s*\b(this|last|past)\s+(week|month|\d+\s+days)\b|\s*\b(today|yesterday|all time)\b/g;
+const tidy = (x) => x.replace(PERIOD_WORDS, '').trim();
+const toRate = (x) => { const v = Number(String(x).replace(',', '.')); return v >= 0.5 ? v / 100 : v; };
+const TAIL = String.raw`([a-z0-9 &'+-]+?)(?:\s+bets?)?(?=\?|$|,|\.|\s+and\s|\s+but\s|\s+with\s)`;
+
+/** The changes a "what if" question asks for, or [] when none was recognised. */
+export function parseWhatIf(q) {
+  const rules = [];
+  let m;
+  if ((m = q.match(new RegExp(String.raw`min(?:imum)?[ .-]?ev\D{0,15}?${NUM}`)))) rules.push({ kind: 'minEv', v: toRate(m[1]) });
+  if ((m = q.match(new RegExp(String.raw`max(?:imum)?[ .-]?ev\D{0,15}?${NUM}`)))) rules.push({ kind: 'maxEv', v: toRate(m[1]) });
+  if ((m = q.match(new RegExp(String.raw`stake\D{0,15}?${NUM}`)))) rules.push({ kind: 'stake', v: Number(m[1].replace(',', '.')) });
+  if ((m = q.match(new RegExp(String.raw`max(?:imum)? odds\D{0,15}?${NUM}`)))) rules.push({ kind: 'maxOdds', v: Number(m[1].replace(',', '.')) });
+  if ((m = q.match(new RegExp(String.raw`min(?:imum)? odds\D{0,15}?${NUM}`)))) rules.push({ kind: 'minOdds', v: Number(m[1].replace(',', '.')) });
+  const ex = new RegExp(String.raw`(?:stop(?:ped)?|without|skip(?:ped)?|drop(?:ped)?|exclud\w*|remov\w*|no more|didn't bet|did not bet|turn(?:ed)? off|cut)\s+(?:betting\s+|placing\s+)?(?:on\s+)?(?:the\s+)?${TAIL}`, 'g');
+  for (const x of q.matchAll(ex)) if (words(x[1]).length) rules.push({ kind: 'without', v: tidy(x[1]) });
+  const only = new RegExp(String.raw`\bonly\s+(?:bet(?:ted)?\s+)?(?:on\s+)?(?:the\s+)?${TAIL}`, 'g');
+  for (const x of q.matchAll(only)) if (words(x[1]).length) rules.push({ kind: 'only', v: tidy(x[1]) });
+  return rules;
+}
+
+const ruleText = (r) => ({ minEv: `min EV ${pct(r.v)}`, maxEv: `max EV ${pct(r.v)}`, stake: `stake KES ${r.v}`, maxOdds: `max odds ${r.v}`,
+  minOdds: `min odds ${r.v}`, without: `without ${r.v}`, only: `only ${r.v}` })[r.kind];
+
+/** Apply the rules to a list of bets: the ones kept (with stakes rescaled) and the ones dropped. */
+export function applyWhatIf(list, rules) {
+  const keep = [], dropped = [];
+  for (const b of list) {
+    const odds = Number(b.odds ?? b.expectedOdds);
+    const out = rules.some((r) => (r.kind === 'minEv' && (b.ev ?? 0) < r.v - 1e-9) || (r.kind === 'maxEv' && (b.ev ?? 0) > r.v + 1e-9)
+      || (r.kind === 'maxOdds' && odds > r.v) || (r.kind === 'minOdds' && odds < r.v)
+      || (r.kind === 'without' && betMatches(b, r.v)) || (r.kind === 'only' && !betMatches(b, r.v)));
+    if (out) { dropped.push(b); continue; }
+    const stake = rules.find((r) => r.kind === 'stake')?.v;
+    if (stake && b.stake) {
+      const k = stake / b.stake;
+      keep.push({ ...b, stake, profit: profitOf(b) * k, betikaProfit: profitOf(b) * k });
+    } else keep.push(b);
+  }
+  return { keep, dropped };
+}
+
+function whatIf(q, bets, s, now) {
+  const rules = parseWhatIf(q);
+  if (!rules.length) {
+    return { title: 'What if', lines: ["I didn't see a change to test. I can re-check your past bets with a different min EV, stake, odds range, or without (or only) a sport, market or strategy."],
+      suggest: ['What if min EV was 3%?', 'What if I stopped soccer totals?', 'What if stake was 100?', 'What if max odds 2.5?', 'What if I only bet basketball?'] };
+  }
+  const p = periodOf(q, now);
+  const all = realBets(bets);
+  for (const r of rules.filter((x) => x.kind === 'without' || x.kind === 'only')) {
+    if (!all.some((b) => betMatches(b, r.v)) && !firstDryRuns(bets).some((b) => betMatches(b, r.v))) {
+      return { title: 'What if', lines: [`I found no bets matching "${r.v}". Try a sport (basketball, soccer), a market (totals, spreads, winner, 1X2, BTTS, 1st half), or a strategy (in-play, steam, opener, alt totals, team totals, goals model).`],
+        suggest: ['Which sport is best?', 'Strategies'] };
+    }
+  }
+  const list = all.filter(inPeriod(p));
+  const before = totals(list);
+  const { keep, dropped } = applyWhatIf(list, rules);
+  const after = totals(keep);
+  const line = (name, t) => (t.settled ? `${name}: ${plural(t.settled, 'settled bet')}, ${signedKes(t.profit)} on ${kes(t.staked)} (ROI ${pct(t.roi)})${t.clv.n ? `, CLV ${pct(t.clv.avg)}` : ''}.`
+    : `${name}: no settled bets.`);
+  const lines = [`Testing ${rules.map(ruleText).join(', ')} on your real bets, ${p.label}.`, line('Actual', before), line('What if', after)];
+  if (before.settled) lines.push(`Difference: ${signedKes(after.profit - before.profit)}.`);
+  const gone = totals(dropped);
+  if (dropped.length) {
+    lines.push(`It removes ${plural(dropped.length, 'bet')}${gone.settled ? ` that made ${signedKes(gone.profit)}` : ''}${gone.clv.n ? `, CLV ${pct(gone.clv.avg)}` : ''}.`);
+    if (gone.clv.n >= 10 && gone.clv.avg > 0.005 && gone.profit < 0) lines.push('Careful: the removed bets beat the closing price, so they look like good bets that lost by bad luck. Cutting them may cost money later.');
+    if (gone.clv.n >= 10 && gone.clv.avg < -0.005) lines.push('The removed bets did not beat the closing price either - that supports cutting them.');
+  }
+  const dry = firstDryRuns(bets).filter(inPeriod(p));
+  if (dry.length) {
+    const db = totals(dry), da = totals(applyWhatIf(dry, rules).keep);
+    if (db.settled) lines.push(`Dry runs: ${signedKes(db.profit)} as found, ${signedKes(da.profit)} with the change.`);
+  }
+  const looser = rules.filter((r) => (r.kind === 'minEv' && r.v < (s.minEv ?? 0)) || (r.kind === 'maxOdds' && r.v > (s.maxDecimalOdds ?? Infinity))
+    || (r.kind === 'minOdds' && r.v < (s.minDecimalOdds ?? 0)));
+  if (looser.length) lines.push(`${looser.map(ruleText).join(', ')} is looser than your settings, and bets outside your settings were never placed, so the log can't show what they would have done.`);
+  if (before.settled && before.settled < 50) lines.push(`Only ${before.settled} settled bets - treat this as a hint, not proof. Results swing a lot until a few hundred bets.`);
+  lines.push('Nothing was changed - to apply a rule, edit .env and restart the bot.');
+  return { title: 'What if', lines, suggest: ['What is losing money?', 'Strategies', 'What if min EV was 4%?'] };
+}
+
 const EXAMPLES = ['How am I doing today?', 'Why no bets?', 'What is losing money?', 'Which sport is best?', 'Balance', 'Open bets',
-  'Any problems?', 'Strategies', 'What is CLV?', 'Settings', 'Tax check', 'Last scan', 'Ticket LR3HDC', "How is dad's account doing?"];
+  'Any problems?', 'Strategies', 'What if min EV was 3%?', 'What if I stopped soccer?', 'What is CLV?', 'Settings', 'Tax check', 'Last scan', 'Ticket LR3HDC', "How is dad's account doing?"];
 
 /**
  * Answer one question. ctx: { accounts: [{ name, store, s }], state, account, now }.
@@ -144,6 +246,11 @@ export function answer(question, ctx) {
   if (!q || has(/^(help|hi|hello|hey|menu|\?)\b|what can you/)) {
     return { title: 'Ask me about the bot', lines: ['I answer from your bet log, settings and the bot\'s live state. I can\'t place bets or change settings.',
       'Try one of these:'], suggest: EXAMPLES };
+  }
+
+  if (has(/what if|what would|would i have|if i (had|stopped|only|bet)|simulat/)) {
+    const r = whatIf(q, bets, s, now);
+    return { ...r, title: `${r.title}${accounts.length > 1 ? ` - ${who}` : ''}` };
   }
 
   // a ticket number (e.g. LR3HDC) or "bet on <team>"

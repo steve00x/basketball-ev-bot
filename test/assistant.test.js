@@ -72,3 +72,27 @@ test('dashboard /api/ask answers over HTTP', async () => {
     assert.match(r.title, /Open bets/); assert.match(r.lines.join(' '), /OPEN11/);
   } finally { server.close(); }
 });
+
+test('what if: parsing min EV, stake, odds, without / only', async () => {
+  const { parseWhatIf } = await import('../src/assistant.js');
+  assert.deepEqual(parseWhatIf('what if min ev was 3%'), [{ kind: 'minEv', v: 0.03 }]);
+  assert.deepEqual(parseWhatIf('what if min ev 0.04'), [{ kind: 'minEv', v: 0.04 }]);
+  assert.deepEqual(parseWhatIf('what if i stopped betting soccer totals and stake was 100?'), [{ kind: 'stake', v: 100 }, { kind: 'without', v: 'soccer totals' }]);
+  assert.deepEqual(parseWhatIf('what if i only bet basketball this week'), [{ kind: 'only', v: 'basketball' }]);
+  assert.deepEqual(parseWhatIf('what if max odds 2,5'), [{ kind: 'maxOdds', v: 2.5 }]);
+});
+
+test('what if: re-checks past bets and shows the difference', () => {
+  const c = ctx();
+  c.accounts[0].store.data.bets[1].ev = 0.025; // the losing soccer bet had lower EV
+  let t = text(answer('what if min ev was 3%?', c));
+  assert.match(t, /Actual: 3 settled bets, -KES 36/); assert.match(t, /What if: 2 settled bets, \+KES 4/); assert.match(t, /Difference: \+KES 40/);
+  assert.match(t, /Nothing was changed/);
+  t = text(answer('what if I stopped soccer?', c));
+  assert.match(t, /What if: 2 settled bets, \+KES 4/); assert.match(t, /removes 1 bet that made -KES 40/);
+  t = text(answer('what if stake was 100', c));
+  assert.match(t, /What if: 3 settled bets, -KES 90 on KES 300/);
+  assert.match(text(answer('what if I only bet basketball', c)), /What if: 2 settled bets/);
+  assert.match(text(answer('what if I stopped curling', c)), /no bets matching "curling"/);
+  assert.match(text(answer('what if min ev was 1%', c)), /looser than your settings/);
+});

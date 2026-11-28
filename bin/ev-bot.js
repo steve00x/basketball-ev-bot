@@ -9,6 +9,7 @@ import { DemoBetikaFeed, DemoBetikaPlacer, activeKeysFor, bookPlan, fetchEvents,
 import { SPORTS, sportGroup } from '../src/sports.js';
 import { SettingsError, accountSettings, parseNumber, settingsFromEnv, validateSettings } from '../src/config.js';
 import { Notifier } from '../src/notifier.js';
+import { TelegramChat, reportMinute } from '../src/telegram.js';
 import { OddsAPI, OddsAPIError } from '../src/oddsApi.js';
 import { Store, acquireLock } from '../src/store.js';
 import { botState, startDashboard, summarizeOpps } from '../src/dashboard.js';
@@ -233,8 +234,13 @@ async function scan() {
     + ` | alt totals ${s.altTotals ? `on (min ${(s.altTotalsMinEv * 100).toFixed(1)}%)` : 'off'}`
     + ` | live betting ${s.liveBetting ? `${s.liveBetsLive && s.betikaLive ? 'REAL' : 'dry run'} (${s.liveSports.join('/')}, every ${s.livePollSeconds}s, min ${(Math.max(s.liveMinEv, s.minEv) * 100).toFixed(1)}%)` : 'off'}`
     + ` | fast scans ${s.fastScanMinutes > 0 ? `every ${Math.round(s.fastPollSeconds / 60)} min within ${s.fastScanMinutes} min of ${s.fastScanSports.join('/')} games` : 'off'}`);
+  let telegram = null;
   try {
     if (s.dashboard) startDashboard({ store, s, port: s.dashboardPort, log, accounts: accounts.map(({ name, store: st, s: as }) => ({ name, store: st, s: as })) });
+    if (s.telegramBotToken && (s.telegramChat || reportMinute(s.telegramReportTime) != null)) {
+      telegram = new TelegramChat({ s, accounts: accounts.map(({ name, store: st, s: as }) => ({ name, store: st, s: as })), state: botState, log }).start();
+      if (!s.telegramChatId) log.info('telegram: TELEGRAM_CHAT_ID is not set - send any message to your bot on Telegram and it will reply with your chat id');
+    }
     Object.assign(botState.mode, { betikaLive: s.betikaLive, liveBetting: s.liveBetting, liveBetsLive: s.liveBetsLive,
       minEv: s.minEv, tax: s.winningsTax.betika, sports: s.sports });
     const track = (r, k) => {
@@ -412,6 +418,7 @@ async function scan() {
       for (let t = 0; t < plan.waitMs / 1000 && !stopping; t++) await sleep(1000);
     }
   } finally {
+    telegram?.stop();
     for (const a of accounts) { await a.client?.close(); await a.close?.(); }
     release();
   }
