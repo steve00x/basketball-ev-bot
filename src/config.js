@@ -206,7 +206,7 @@ export const DEFAULTS = Object.freeze({
 export function settingsFromEnv(dotenv = '.env', overrides = {}) {
   loadDotenv(dotenv);
   const d = DEFAULTS;
-  return validateSettings({
+  return withoutSoccer(validateSettings({
     ...d,
     apiKey: str('ODDS_API_KEY', d.apiKey),
     sports: list('SPORTS', d.sports),
@@ -317,6 +317,7 @@ export function settingsFromEnv(dotenv = '.env', overrides = {}) {
     oddsPapiRequestsPerScan: num('ODDSPAPI_REQUESTS_PER_SCAN', d.oddsPapiRequestsPerScan),
     oddsPapiTournaments: list('ODDSPAPI_TOURNAMENTS', d.oddsPapiTournaments),
     oddsPapiSports: list('ODDSPAPI_SPORTS', d.oddsPapiSports).map((x) => x.toLowerCase()),
+    soccer: bool('SOCCER', true),
     oddsPapiCachePath: str('ODDSPAPI_CACHE_PATH', d.oddsPapiCachePath),
     teamTotalsMinEv: num('TEAM_TOTALS_MIN_EV', d.teamTotalsMinEv),
     teamTotalsMaxDistance: num('TEAM_TOTALS_MAX_DISTANCE', d.teamTotalsMaxDistance),
@@ -332,10 +333,21 @@ export function settingsFromEnv(dotenv = '.env', overrides = {}) {
     betikaBrowserProxy: str('BETIKA_BROWSER_PROXY', ''),
     betikaPageTimeoutSeconds: num('BETIKA_PAGE_TIMEOUT_SECONDS', d.betikaPageTimeoutSeconds),
     ...overrides,
-  });
+  }));
 }
 
 /** Refuse settings that would make the bot bet on everything (e.g. MIN_EV=NaN or negative). */
+/**
+ * SOCCER=false: soccer off everywhere (pre-match, in play, fast scans, OddsPapi, the goals and in-play
+ * models), whatever SPORTS and the other lists say. SOCCER=true (or no line) brings it all back.
+ */
+export function withoutSoccer(s) {
+  if (s.soccer !== false) return s;
+  const noSoccer = (l) => (l ?? []).filter((x) => !String(x).toLowerCase().startsWith('soccer'));
+  return { ...s, sports: noSoccer(s.sports), liveSports: noSoccer(s.liveSports), fastScanSports: noSoccer(s.fastScanSports),
+    oddsPapiSports: noSoccer(s.oddsPapiSports), soccerModel: false, liveModel: false };
+}
+
 export function validateSettings(s) {
   const fail = (m) => { throw new SettingsError(m); };
   const finite = ['guardMinBets', 'guardMinClv', 'guardWindow', 'guardMinBetsInPlay', 'openersPollSeconds', 'openersWindowMinutes', 'soccerModelMinEv', 'soccerModelMaxEv', 'periodHoursBefore', 'periodRefreshMinutes', 'periodGamesPerScan', 'periodDailyCredits', 'liveModelMinEv', 'liveModelMaxMinute', 'liveModelQuietMinutes', 'liveModelMaxAnchorHours', 'steamMinMove', 'steamWindowMinutes', 'steamWatchMinutes', 'steamPollSeconds', 'steamMaxEvents', 'steamDailyCredits', 'liveMaxEv', 'liveScoreSettleSeconds', 'settleIntervalMinutes', 'livePollSeconds', 'liveIdleCheckSeconds', 'liveMinEv', 'liveMaxOddsAgeSeconds', 'liveMaxHoursSinceStart', 'oddsPapiWhenFewerThan', 'oddsPapiMinIntervalMinutes', 'oddsPapiRequestsPerScan', 'teamTotalsMinEv', 'teamTotalsMaxDistance', 'altTotalsMinEv', 'altTotalsMaxDistance', 'fastScanMinutes', 'fastPollSeconds', 'minEv', 'minDecimalOdds', 'maxDecimalOdds', 'maxHoursToStart', 'maxLineAgeSeconds', 'bankroll',

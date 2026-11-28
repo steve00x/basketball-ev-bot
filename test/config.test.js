@@ -50,3 +50,13 @@ test('a NaN threshold can never reach scanning or betting', async () => {
     fairProb: 0.5, decimal: 2, ev: 0.1, stake: 40, betikaRef: { parentMatchId: 'p', swapped: false } });
   assert.deepEqual([r.reason, placed.length], ['bad_settings', 0]);
 });
+
+test('SOCCER=false turns soccer off everywhere; SOCCER=true or no line leaves it on', async () => {
+  const { withoutSoccer, makeSettings } = await import('../src/config.js');
+  const on = makeSettings({ sports: ['basketball_nba', 'soccer', 'soccer_epl'], liveSports: ['basketball', 'soccer'], fastScanSports: ['basketball', 'soccer'],
+    oddsPapiSports: ['basketball', 'soccer'], soccerModel: true, liveModel: true });
+  assert.deepEqual(withoutSoccer(on).sports, on.sports);                     // no SOCCER line: unchanged
+  const off = withoutSoccer({ ...on, soccer: false });
+  assert.deepEqual([off.sports, off.liveSports, off.fastScanSports, off.oddsPapiSports, off.soccerModel, off.liveModel],
+    [['basketball_nba'], ['basketball'], ['basketball'], ['basketball'], false, false]);
+});
