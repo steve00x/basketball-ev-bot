@@ -28,6 +28,7 @@ import { settlePending } from '../src/settle.js';
 import { applyHistory, historyShape, matchHistory, statusWords } from '../src/betika/history.js';
 import { OddsPapi, OddsPapiError, mergeEvents, summarizeAccount } from '../src/oddsPapi.js';
 import { teamSimilarity } from '../src/teamMatch.js';
+import { ManualBets } from '../src/manualBet.js';
 
 const HELP = `Usage: ev-bot <command> [options]
 
@@ -237,9 +238,11 @@ async function scan() {
     + ` | fast scans ${s.fastScanMinutes > 0 ? `every ${Math.round(s.fastPollSeconds / 60)} min within ${s.fastScanMinutes} min of ${s.fastScanSports.join('/')} games` : 'off'}`);
   let telegram = null;
   try {
-    if (s.dashboard) startDashboard({ store, s, port: s.dashboardPort, log, accounts: accounts.map(({ name, store: st, s: as }) => ({ name, store: st, s: as })) });
+    // bets you type ("bet on arsenal over 1.5 for 100"): main Betika account, shown first, placed when you confirm
+    const bets = new ManualBets({ s, store, client, feed: feed ?? new BetikaAPI(), log, notify: (t) => notifier.sendText(t) });
+    if (s.dashboard) startDashboard({ store, s, port: s.dashboardPort, log, bets, accounts: accounts.map(({ name, store: st, s: as }) => ({ name, store: st, s: as })) });
     if (s.telegramBotToken && (s.telegramChat || reportMinute(s.telegramReportTime) != null)) {
-      telegram = new TelegramChat({ s, accounts: accounts.map(({ name, store: st, s: as }) => ({ name, store: st, s: as })), state: botState, log }).start();
+      telegram = new TelegramChat({ s, bets, accounts: accounts.map(({ name, store: st, s: as }) => ({ name, store: st, s: as })), state: botState, log }).start();
       if (!s.telegramChatId) log.info('telegram: TELEGRAM_CHAT_ID is not set - send any message to your bot on Telegram and it will reply with your chat id');
     }
     Object.assign(botState.mode, { betikaLive: s.betikaLive, liveBetting: s.liveBetting, liveBetsLive: s.liveBetsLive,
@@ -620,7 +623,8 @@ const commands = {
     for (const name of opt.account ? [] : s.betikaAccounts ?? []) {
       try { const as = accountSettings(s, name); accts.push({ name, store: new Store(as.storePath, { log }), s: as }); } catch (e) { log.warn(e.message); }
     }
-    startDashboard({ store, s, port: s.dashboardPort, log, reload: true, accounts: accts });
+    // no Betika browser here: a bet command gets "start the bot in scan mode" instead of a bet
+    startDashboard({ store, s, port: s.dashboardPort, log, reload: true, accounts: accts, bets: new ManualBets({ s, store, client: null, feed: null, log }) });
     log.info('showing the saved bet log (no scanning here); it updates as a scan in another window saves bets - press Ctrl+C to stop');
     await new Promise(() => {});
   },

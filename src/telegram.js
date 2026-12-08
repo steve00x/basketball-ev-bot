@@ -39,8 +39,9 @@ export function dailyReport(accounts, state, now = new Date()) {
 
 export class TelegramChat {
   /** accounts: [{ name, store, s }] (first = main); state: the bot's live state. */
-  constructor({ s, accounts, state, log = console, fetchImpl = globalThis.fetch, clock = () => new Date() }) {
-    Object.assign(this, { s, accounts, state, log, fetchImpl, clock });
+  constructor({ s, accounts, state, log = console, fetchImpl = globalThis.fetch, clock = () => new Date(), bets = null }) {
+    Object.assign(this, { s, accounts, state, log, fetchImpl, clock, bets });
+    this.betToken = null; // the last bet command shown, until you answer YES or NO
     this.offset = 0;
     this.stopped = false;
     this.abort = new AbortController();
@@ -95,10 +96,36 @@ export class TelegramChat {
       this.warnOnce(`chat-${chat}`, `telegram: ignored a message from another chat (${chat}) - only TELEGRAM_CHAT_ID is answered`);
       return;
     }
+    if (this.bets && (await this.betCommand(text.replace(/^\//, '')))) return;
     const q = /^\/(start|help)\b/i.test(text) ? 'help' : /^\/report\b/i.test(text) ? null : text.replace(/^\//, '');
     if (q == null) return this.send(dailyReport(this.accounts, this.state, this.clock()));
     const r = answer(q, { accounts: this.accounts, state: this.state, account: this.accounts[0]?.name, now: this.clock() });
     await this.send(formatAnswer(r), r.suggest ?? []);
+  }
+
+  /**
+   * "bet on arsenal over 1.5 for 100": shows the bet and waits for YES (places it) or NO. True if the
+   * message was a bet command or an answer to one; false for anything else (then it is a question).
+   */
+  async betCommand(text) {
+    if (this.betToken && /^(yes|y|ok|place it|confirm)\b/i.test(text)) {
+      const token = this.betToken;
+      this.betToken = null;
+      await this.send('Placing...');
+      const r = await this.bets.confirm(token);
+      await this.send(formatAnswer(r));
+      return true;
+    }
+    if (this.betToken && /^(no|n|cancel|stop)\b/i.test(text)) {
+      this.betToken = null;
+      await this.send('Cancelled - nothing placed.');
+      return true;
+    }
+    const r = await this.bets.preview(text);
+    if (!r) return false;
+    this.betToken = r.confirm ?? null;
+    await this.send(formatAnswer(r) + (r.confirm ? '\n\nReply YES to place it or NO to cancel.' : ''), r.confirm ? ['YES', 'NO'] : []);
+    return true;
   }
 
   /** Send the nightly report once a day, at TELEGRAM_REPORT_TIME. */

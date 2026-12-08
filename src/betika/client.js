@@ -114,6 +114,20 @@ export class BetikaClient {
     this.page = null;
   }
 
+  /**
+   * One job at a time on the browser page: the scan's bets, bets you type (src/manualBet.js),
+   * balance reads and My Bets checks would otherwise click on the same page together.
+   */
+  exclusive(fn) {
+    const run = (this.queue ?? Promise.resolve()).then(fn, fn);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  placeBet(bet) { return this.exclusive(() => this._placeBet(bet)); }
+  readBalance(opts) { return this.exclusive(() => this._readBalance(opts)); }
+  betHistory(opts) { return this.exclusive(() => this._betHistory(opts)); }
+
   async start() {
     if (this.page) return this.page;
     this.browser = await puppeteer.launch({
@@ -222,7 +236,7 @@ export class BetikaClient {
    *  3. the `unverified_balance` selector.
    * What was seen is kept in `lastBalanceSources` (for `ev-bot balance`). Returns a number or null.
    */
-  async readBalance({ waitMs = 15000 } = {}) {
+  async _readBalance({ waitMs = 15000 } = {}) {
     const page = await this.start();
     const fromApi = [];
     const onResponse = async (res) => {
@@ -296,7 +310,7 @@ export class BetikaClient {
    *   minEffectiveOdds: lowest (Final Payout / stake) accepted, i.e. after Betika's tax deductions
    * With live=false it fills the slip and checks everything, but never clicks Place Bet.
    */
-  async placeBet({ parentMatchId, liveMatchId, market, label, minOdds, minEffectiveOdds = 0, stake, live = false }) {
+  async _placeBet({ parentMatchId, liveMatchId, market, label, minOdds, minEffectiveOdds = 0, stake, live = false }) {
     const page = await this.start();
     const B = this.sel.betslip;
     // In-play bets go through Betika's live match page (/live/m/{live match id})
@@ -438,7 +452,7 @@ export class BetikaClient {
    * Open "My Bets" in the logged-in browser and return the JSON Betika loads there (read-only).
    * Also clicks a "Settled"/"All" tab if the page has one, to include finished bets.
    */
-  async betHistory({ waitMs = 6000, maxPages = 5, want = null } = {}) {
+  async _betHistory({ waitMs = 6000, maxPages = 5, want = null } = {}) {
     const page = await this.start();
     if (!(await this.isLoggedIn().catch(() => false))) await this.ensureLoggedIn();
     const bodies = [];

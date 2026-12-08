@@ -1,6 +1,6 @@
 // Dashboard assistant: answers plain-English questions about the bot from its own data (bet logs,
 // settings, live state). Rule-based - no AI, nothing leaves this PC, free. Read-only: it explains
-// and looks things up, it never places bets or changes settings, and it never shows passwords,
+// and looks things up, it never places bets (bet commands are src/manualBet.js) or changes settings, and it never shows passwords,
 // keys or phone numbers (only the settings listed in SAFE_SETTINGS are ever read).
 import { clv, clvSummary, sportLabel, marketLabel, strategyOf, warnings, taxCheck } from './insights.js';
 import { finalOutcome, firstDryRuns } from './settle.js';
@@ -244,7 +244,8 @@ export function answer(question, ctx) {
   const has = (re) => re.test(q);
 
   if (!q || has(/^(help|hi|hello|hey|menu|\?)\b|what can you/)) {
-    return { title: 'Ask me about the bot', lines: ['I answer from your bet log, settings and the bot\'s live state. I can\'t place bets or change settings.',
+    return { title: 'Ask me about the bot', lines: ['I answer from your bet log, settings and the bot\'s live state. I can\'t change settings.',
+      'To place a bet yourself, start with "bet", e.g. "bet on arsenal over 1.5 for 100" - you confirm it before it is placed.',
       'Try one of these:'], suggest: EXAMPLES };
   }
 

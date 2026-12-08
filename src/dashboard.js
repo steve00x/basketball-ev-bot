@@ -102,13 +102,13 @@ export function accountData(accounts, name, state = botState, now = new Date()) 
 }
 
 export function startDashboard({ store, s, port = 3000, log = console, state = botState, reload = false,
-  host = s?.dashboardHost || '127.0.0.1', key = s?.dashboardKey || '', accounts = null }) {
+  host = s?.dashboardHost || '127.0.0.1', key = s?.dashboardKey || '', accounts = null, bets = null }) {
   const accts = accounts?.length ? accounts : [{ name: 'main', store, s }];
   if (!LOCAL_HOSTS.has(host) && String(key).length < 16) {
     log.error?.('dashboard: DASHBOARD_HOST opens it to other devices, so DASHBOARD_KEY must be set (16+ random characters) - showing it on this PC only');
     host = '127.0.0.1';
   }
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     if (key) {
       const given = url.searchParams.get('key');
@@ -131,10 +131,27 @@ export function startDashboard({ store, s, port = 3000, log = console, state = b
     if (url.pathname === '/api/ask') {
       if (reload) for (const a of accts) a.store.reload();
       let out;
-      try { out = answer(url.searchParams.get('q'), { accounts: accts, state, account: url.searchParams.get('account') }); }
+      // a bet command ("bet on arsenal over 1.5") is looked up and shown for confirming; anything else is a question
+      try { out = (bets && await bets.preview(url.searchParams.get('q'))) ?? answer(url.searchParams.get('q'), { accounts: accts, state, account: url.searchParams.get('account') }); }
       catch (e) { log.warn?.(`assistant: ${e.message}`); out = { title: 'Sorry', lines: ['Something went wrong answering that - try another question.'], suggest: [] }; }
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       return res.end(JSON.stringify(out));
+    }
+    // place a bet shown by /api/ask: POST {"confirm": "<token>"}. The token is single-use, lasts 2 minutes and is
+    // only ever sent to this page, so another website can't place a bet through your browser.
+    if (url.pathname === '/api/bet') {
+      const send = (code, out) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(out)); };
+      if (req.method !== 'POST' || !/^application\/json\b/i.test(req.headers['content-type'] ?? '')) return send(405, { title: 'Not allowed', lines: [] });
+      if (!bets) return send(404, { title: 'Bet commands are off', lines: ['Start the bot in scan mode with Betika on.'] });
+      let body = '';
+      try {
+        for await (const chunk of req) { body += chunk; if (body.length > 2000) throw new Error('too long'); }
+        const out = await bets.confirm(JSON.parse(body).confirm);
+        return send(200, out);
+      } catch (e) {
+        log.warn?.(`bet command: ${e.message}`);
+        return send(400, { title: 'Bet not placed', lines: ['Something went wrong - check My Bets on Betika before trying again.'] });
+      }
     }
     if (url.pathname === '/' || url.pathname === '/index.html') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
@@ -202,6 +219,9 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
 .chat-form{display:flex;gap:8px}.chat-form input{flex:1;min-width:0;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
 .chat-form button,.chips button{font:inherit;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);cursor:pointer}
 .chat-form button{padding:8px 14px;background:var(--acc);color:#fff;border-color:var(--acc);font-weight:600}
+.bet-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.bet-actions button{font:inherit;padding:7px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+.bet-actions button.go{background:var(--ok);border-color:var(--ok);color:#fff;font-weight:600}.bet-actions button:disabled{opacity:.6;cursor:default}
+.bet-result{margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.chips button{font-size:12px;padding:4px 10px;border-radius:999px;color:var(--acc)}
 </style></head><body>
 <header><h1>EV Bot</h1><div class="seg" id="accts" role="group" aria-label="Betika account" hidden></div><div class="pills" id="pills"></div><div class="muted" id="updated"></div></header>
@@ -211,9 +231,9 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
 <section class="card" aria-label="Ask the bot">
   <h2>Ask the bot</h2>
   <div class="chat-log" id="chatlog" aria-live="polite"></div>
-  <form class="chat-form" id="chatform" autocomplete="off"><input id="chatq" maxlength="300" placeholder="e.g. Why no bets? How am I doing today? What is CLV?" aria-label="Your question"><button type="submit">Ask</button></form>
+  <form class="chat-form" id="chatform" autocomplete="off"><input id="chatq" maxlength="300" placeholder="e.g. Why no bets? or: bet on arsenal over 1.5 for 100" aria-label="Your question"><button type="submit">Ask</button></form>
   <div class="chips" id="chips"></div>
-  <div class="note">Answers come from your bet log, settings and the bot's live state, on this PC - no AI, nothing sent anywhere. It can't place bets or change settings.</div>
+  <div class="note">Answers come from your bet log, settings and the bot's live state, on this PC - no AI, nothing sent anywhere. It can't change settings. A command starting with &quot;bet&quot; (e.g. bet on arsenal over 1.5 for 100) is looked up on Betika and placed on your main account only after you press Place bet, within your daily limits; the scan carries on as normal.</div>
 </section>
 <section class="card">
   <div class="chart-head">
@@ -272,9 +292,32 @@ async function ask(q) {
   catch { r = { title: 'Bot not reachable', lines: ['Is the bot running?'], suggest: [] }; }
   const m = el('div', null, 'msg bot'); m.append(el('div', r.title, 'tt'));
   for (const line of r.lines || []) m.append(el('p', line));
+  if (r.confirm) m.append(betButtons(r));
   log.append(m); while (log.children.length > 40) log.firstChild.remove();
   log.scrollTop = log.scrollHeight;
   if (r.suggest && r.suggest.length) chips(r.suggest);
+}
+// a bet command's preview: Place bet / Cancel. Each preview can be placed once; the buttons go away after a click.
+function betButtons(r) {
+  const row = el('div', null, 'bet-actions');
+  const go = el('button', (r.real ? 'Place bet - ' : 'Dry run - ') + kes(r.stake) + ' @ ' + r.odds, 'go'); go.type = 'button';
+  const no = el('button', 'Cancel'); no.type = 'button';
+  no.onclick = () => { row.replaceChildren(el('p', 'Cancelled - nothing placed.', 'muted')); };
+  go.onclick = async () => {
+    go.disabled = no.disabled = true; go.textContent = 'Placing...';
+    let out;
+    try {
+      const res = await fetch('/api/bet', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: r.confirm }) });
+      out = await res.json();
+    } catch { out = { title: 'Bot not reachable', lines: ['Check My Bets on Betika before trying again.'] }; }
+    const done = el('div', null, 'bet-result ' + (out.status === 'placed' ? 'pos' : out.status === 'dry_run' ? '' : 'neg'));
+    done.append(el('div', out.title, 'tt'));
+    for (const line of out.lines || []) done.append(el('p', line));
+    row.replaceWith(done);
+    refresh();
+  };
+  row.append(go, no);
+  return row;
 }
 $('chatform').addEventListener('submit', (e) => { e.preventDefault(); ask($('chatq').value); });
 chips(['How am I doing today?', 'Why no bets?', 'Any problems?', 'What is losing money?', 'Balance', 'Open bets', 'What is CLV?', 'Help']);
