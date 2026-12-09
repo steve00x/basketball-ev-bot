@@ -199,6 +199,7 @@ export const DEFAULTS = Object.freeze({
   // auto-hedge: a bet the bot placed itself, on a game in play, that the market now gives little chance is hedged
   // without asking, when that saves a real part of the stake. Shown in Hedges on the dashboard and sent to Telegram.
   autoHedge: true,
+  autoHedgeTyped: true,         // your typed bets too, not only the bot's own
   autoHedgeMinLoseChance: 0.75, // Betika's live prices give the bet at most a 25% chance
   autoHedgeMinSave: 0.15,       // the hedge must save at least 15% of the stake (vs losing all of it)
   autoHedgeMaxStakeX: 2,        // and its stake be at most 2x the original stake
@@ -350,6 +351,7 @@ export function settingsFromEnv(dotenv = '.env', overrides = {}) {
     fastPollSeconds: num('FAST_POLL_SECONDS', d.fastPollSeconds),
     hedgeAlertSeconds: num('HEDGE_ALERT_SECONDS', d.hedgeAlertSeconds),
     autoHedge: bool('AUTO_HEDGE', d.autoHedge),
+    autoHedgeTyped: bool('AUTO_HEDGE_TYPED', d.autoHedgeTyped),
     autoHedgeMinLoseChance: num('AUTO_HEDGE_MIN_LOSE_CHANCE', d.autoHedgeMinLoseChance),
     autoHedgeMinSave: num('AUTO_HEDGE_MIN_SAVE', d.autoHedgeMinSave),
     autoHedgeMaxStakeX: num('AUTO_HEDGE_MAX_STAKE_X', d.autoHedgeMaxStakeX),

@@ -211,9 +211,10 @@ test('bets on both sides of one game (as the scan sometimes places) are hedged a
 });
 
 test('hedge alerts: a profit to lock or a total running against you is offered once with a one-tap button, placed only on the tap', async () => {
-  const losing = bet({ manual: true }); // typed bets: never auto-hedged, only offered
+  const losing = bet({ manual: true }); // typed bets with AUTO_HEDGE_TYPED=false: only offered
   const winning = bet({ manual: true, odds: 3.5, selection: 'San Antonio to win', betika: { sport: 'basketball', parentMatchId: '555', market: 'WINNER (INCL. OVERTIME)', label: '2' } });
   const t = setup({ bets: [losing, winning] });
+  t.mb.s = { ...t.mb.s, autoHedgeTyped: false };
   const offers = [], prepared = [];
   t.mb.onAlert = async (a) => offers.push(a);
   t.mb.client.prepare = async (w) => { prepared.push(w); return true; };
@@ -274,6 +275,7 @@ test('auto-hedge: the bot own live bet the market gives under 25% is hedged with
   const own = bet();
   const typed = bet({ manual: true, key: 'typed', odds: 3.5, betika: { sport: 'basketball', parentMatchId: '555', market: 'WINNER (INCL. OVERTIME)', label: '2' } });
   const t = setup({ bets: [own, typed] });
+  t.mb.s = { ...t.mb.s, autoHedgeTyped: false };
   const offers = [];
   t.mb.onAlert = async (a) => offers.push(a);
   await t.mb.watchHedges();
@@ -365,4 +367,19 @@ test('auto lock-in: the bot own live bet going well is hedged when that guarante
   big.mb.s = { ...big.mb.s, autoLockMaxStakeX: 2 };
   await big.mb.watchHedges();
   assert.equal(big.placed.length, 0);
+});
+
+test('auto-hedge on typed bets (AUTO_HEDGE_TYPED, on by default): a typed bet going badly is hedged, one going well is locked in', async () => {
+  const losing = bet({ manual: true });
+  const winning = bet({ manual: true, key: 'w', odds: 3.5, selection: 'San Antonio to win', betika: { sport: 'basketball', parentMatchId: '555', market: 'WINNER (INCL. OVERTIME)', label: '2' } });
+  const t = setup({ bets: [losing, winning] });
+  const offers = [];
+  t.mb.onAlert = async (a) => offers.push(a);
+  await t.mb.watchHedges();
+  assert.deepEqual(t.placed.map((b) => `${b.market} ${b.label}`).sort(), ['1ST QUARTER - TOTAL OVER 55.5', 'WINNER (INCL. OVERTIME) 1']);
+  assert.ok(losing.hedgedBy && winning.hedgedBy);
+  assert.equal(offers.length, 0); // hedged already: nothing left to offer
+  // the hedges themselves are never hedged
+  await t.mb.watchHedges();
+  assert.equal(t.placed.length, 2);
 });

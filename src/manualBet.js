@@ -487,8 +487,8 @@ export class ManualBets {
     const now = this.clock();
     const all = openBets(this.store.data.bets, now);
     const open = all.filter((b) => ['basketball', 'tennis'].includes(sportOf(b)));
-    // auto-hedge looks at the bets the bot placed itself (not your typed ones) that Betika confirmed, any sport; paused by "stop"
-    const mine = this.s.autoHedge && !this.state.stopped ? all.filter((b) => !b.manual && b.status === 'placed' && SPORTS[sportOf(b)]) : [];
+    // auto-hedge looks at the bets Betika confirmed, any sport: the bot's own, and your typed ones too unless AUTO_HEDGE_TYPED=false; paused by "stop"
+    const mine = this.s.autoHedge && !this.state.stopped ? all.filter((b) => (!b.manual || this.s.autoHedgeTyped !== false) && b.status === 'placed' && SPORTS[sportOf(b)]) : [];
     if (!open.length && !mine.length) return null;
     const plans = await this.hedgePlans([...new Set([...open, ...mine])]);
     if (mine.length) await this.autoHedge(plans.filter((p) => p.hedge && !p.group && mine.includes(p.bet)));
@@ -530,7 +530,7 @@ export class ManualBets {
   }
 
   /**
-   * Auto-hedge: the bot's own bets on games in play that Betika's live prices now give little chance
+   * Auto-hedge: confirmed bets (the bot's own, and your typed ones unless AUTO_HEDGE_TYPED=false) on games in play that Betika's live prices now give little chance
    * (AUTO_HEDGE_MIN_LOSE_CHANCE), hedged without asking when that saves at least AUTO_HEDGE_MIN_SAVE of the stake
    * with a hedge stake of at most AUTO_HEDGE_MAX_STAKE_X times it. Same daily limits; each bet tried at most every 2 min.
    * Lock-in: a bet going well enough that a hedge now guarantees a profit of at least AUTO_LOCK_MIN_PROFIT of the
