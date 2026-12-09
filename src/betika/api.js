@@ -278,4 +278,35 @@ export class BetikaAPI {
     }
     return out;
   }
+
+  /**
+   * Every market Betika shows for one game (what its match page loads): [{ sub, name, label, price, sbv }].
+   * In-play games come from the live feed (by live match id); only open markets and prices are kept.
+   */
+  async matchMarkets({ parentMatchId, liveMatchId = null }) {
+    const url = new URL(`${liveMatchId ? BETIKA_LIVE_API : BETIKA_API}/match`);
+    if (liveMatchId) url.searchParams.set('id', liveMatchId);
+    else url.searchParams.set('parent_match_id', parentMatchId);
+    return parseMarkets((await this.getJson(url, { tries: 2 })).data);
+  }
+}
+
+/** A match page's markets as flat buttons; closed markets/prices (live feed flags) and prices of 1 or less are dropped. */
+export function parseMarkets(data) {
+  const out = [];
+  const seen = new Set(); // Betika sometimes lists a market twice
+  const open = (x, k) => x[k] == null || Number(x[k]) === 1;
+  for (const m of data ?? []) {
+    if (!open(m, 'market_active')) continue;
+    const name = String(m.name ?? '').replace(/\s+/g, ' ').trim();
+    for (const o of m.odds ?? []) {
+      const price = num(o.odd_value);
+      if (!price || !open(o, 'odd_active') || !open(o, 'market_active')) continue;
+      const label = String(o.display ?? '').replace(/\s+/g, ' ').trim();
+      if (seen.has(`${name}|${label}`)) continue;
+      seen.add(`${name}|${label}`);
+      out.push({ sub: Number(m.sub_type_id), name, label, price, sbv: o.special_bet_value ?? '' });
+    }
+  }
+  return out;
 }

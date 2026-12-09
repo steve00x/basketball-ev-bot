@@ -4,33 +4,73 @@
 // time), on the main account, within the same daily limits and balance check, and it is a real bet
 // only when BETIKA_LIVE=true. The scan carries on as normal. These bets are yours, not the bot's
 // picks: they are kept in the bet log marked "manual" and left out of the EV and strategy numbers.
+//
+// Any market on the game's Betika page can be bet: the game's full market list is loaded
+// (BetikaAPI.matchMarkets) and the pick is found in it. Common picks have their own wording below;
+// anything else is matched word by word against Betika's market names and buttons, and the preview
+// shows Betika's own market and button so you can check it before you confirm.
 import crypto from 'node:crypto';
 import { SPORTS } from './sports.js';
 import { teamSimilarity } from './teamMatch.js';
 
 const CONFIRM_MS = 2 * 60_000; // a preview's price is only good for a short while
+// Betika's page can show a price a hair under its odds list (4.09 vs 4.10): accept up to 1% below the price you were shown
+const PRICE_SLACK = 0.01;
+const floorOf = (odds) => Math.floor(odds * (1 - PRICE_SLACK) * 100) / 100;
 const LIVE_STATUSES = new Set(['placed', 'unknown']);
 const kes = (n) => `KES ${Math.round(n).toLocaleString('en-US')}`;
+const U = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().toUpperCase();
+const titleCase = (s) => String(s).toLowerCase().replace(/(^|[\s(/-])([a-z])/g, (m, a, b) => a + b.toUpperCase());
 
-/** Pick phrases, tried in order against the end of the command. */
+/** Betika's market-name prefix for each part of a game. */
+const PERIODS = {
+  h1: ['1ST HALF - ', '1st half'], h2: ['2ND HALF - ', '2nd half'],
+  q1: ['1ST QUARTER - ', '1st quarter'], q2: ['2ND QUARTER - ', '2nd quarter'], q3: ['3RD QUARTER - ', '3rd quarter'], q4: ['4TH QUARTER - ', '4th quarter'],
+};
+const ORD = { '1st': 1, first: 1, '2nd': 2, second: 2, '3rd': 3, third: 3, '4th': 4, fourth: 4 };
+
+const ou = (m) => ({ over: m[0] === 'o', line: Number(m.replace(/^\D+ ?/, '')) });
+const OU = '((?:over|under|o|u) ?\\d+\\.\\d+)'; // lines need their ".5": "arsenal u21" is a team, not "under 21"
+const R = (s) => new RegExp(`^(.+?) ${s}$`);
+const yn = (x) => x !== 'no';
+const RES = '(win|to win|wins|draw|to draw|win or draw|or draw|dc|double chance)';
+const resOf = (w) => (/draw$/.test(w) && !/or draw/.test(w) ? 'draw' : /or draw|dc|double/.test(w) ? 'dc' : 'win');
+
+/** Pick phrases, tried in order against the end of the command; group 1 is always the team. */
 const PICKS = [
-  // "arsenal team over 1.5", "arsenal over 1.5 team goals"
-  // (lines need their ".5", so "arsenal u21" is a team name, not "under 21")
-  [/^(.+?) team (?:goals )?(over|under|o|u) ?(\d+\.\d+)(?: goals)?$/, (m) => ({ kind: 'team_total', over: m[2][0] === 'o', line: Number(m[3]) })],
-  [/^(.+?) (over|under|o|u) ?(\d+\.\d+) team (?:goals|total|points)$/, (m) => ({ kind: 'team_total', over: m[2][0] === 'o', line: Number(m[3]) })],
-  // "arsenal over 1.5", "arsenal o2.5 goals", "lakers under 225.5"
-  [/^(.+?) (?:match |total |goals )*(over|under|o|u) ?(\d+\.\d+)(?: (?:goals|points|total))?$/, (m) => ({ kind: 'total', over: m[2][0] === 'o', line: Number(m[3]) })],
-  [/^(.+?) (?:btts|gg|both teams? to score)(?: (yes|no))?$/, (m) => ({ kind: 'btts', yes: m[2] !== 'no' })],
-  [/^(.+?) (?:btts no|ng|no goal goal)$/, () => ({ kind: 'btts', yes: false })],
-  [/^(.+?) (?:dnb|draw no bet)$/, () => ({ kind: 'dnb' })],
-  [/^(.+?) (?:win or draw|or draw|double chance|dc)$/, () => ({ kind: 'dc' })],
-  [/^(.+?) (?:to )?draw$/, () => ({ kind: 'draw' })],
-  [/^(.+?) (?:to win|wins?|ml|moneyline|1x2)$/, () => ({ kind: 'win' })],
+  [R('htft ([12x])/([12x])'), (m) => ({ kind: 'htft', code: `${m[2]}/${m[3]}`.toUpperCase() })],
+  [R(`${RES} (?:and|&|\\+) ${OU}(?: goals)?`), (m) => ({ kind: 'res_total', res: resOf(m[2]), ...ou(m[3]) })],
+  [R(`${RES} (?:and|&|\\+) (?:(btts|gg|both teams to score)(?: (yes|no))?|(ng))`), (m) => ({ kind: 'res_btts', res: resOf(m[2]), yes: !m[5] && yn(m[4]) })],
+  [R('(?:correct score|cs|score) (\\d+)[-:](\\d+)'), (m) => ({ kind: 'cs', mine: Number(m[2]), theirs: Number(m[3]) })],
+  [R(`team (?:goals )?${OU}(?: goals)?`), (m) => ({ kind: 'team_total', ...ou(m[2]) })],
+  [R(`${OU} team (?:goals|total|points)`), (m) => ({ kind: 'team_total', ...ou(m[2]) })],
+  [R(`(?:total )?corners? ${OU}`), (m) => ({ kind: 'corners', ...ou(m[2]) })],
+  [R(`(?:total )?(?:yellow )?(?:cards?|bookings?) ${OU}`), (m) => ({ kind: 'bookings', ...ou(m[2]) })],
+  [R(`(?:match |total |goals )*${OU}(?: (?:goals|points|total))?`), (m) => ({ kind: 'total', ...ou(m[2]) })],
+  [R('(team )?multi ?goals? (\\d+-\\d+|\\d+\\+)'), (m) => ({ kind: 'multigoals', team: !!m[2], range: m[3] })],
+  [R('(team )?exact(?:ly)? (?:goals )?(\\d+\\+?)(?: goals)?'), (m) => ({ kind: 'exact', team: !!m[2], n: m[3] })],
+  [R('(\\d+)[-:](\\d+)'), (m) => ({ kind: 'cs', mine: Number(m[2]), theirs: Number(m[3]) })],
+  [R('(?:handicap |hcp |hc |h )?([+-]\\d+)'), (m) => ({ kind: 'hcp', n: Number(m[2]) })],
+  [R('(?:btts|gg|both teams? to score)(?: (yes|no))?'), (m) => ({ kind: 'btts', yes: yn(m[2]) })],
+  [R('(?:btts no|ng|no goal goal)'), () => ({ kind: 'btts', yes: false })],
+  [R('(?:to )?(?:keep a )?clean sheet(?: (yes|no))?'), (m) => ({ kind: 'team_yes', market: 'CLEAN SHEET', yes: yn(m[2]) })],
+  [R('(?:to )?win to nil(?: (yes|no))?'), (m) => ({ kind: 'team_yes', market: 'WIN TO NIL', yes: yn(m[2]) })],
+  [R('(?:to )?win both halves(?: (yes|no))?'), (m) => ({ kind: 'team_yes', market: 'TO WIN BOTH HALVES', yes: yn(m[2]) })],
+  [R('(?:to )?win either half(?: (yes|no))?'), (m) => ({ kind: 'team_yes', market: 'TO WIN EITHER HALF', yes: yn(m[2]) })],
+  [R('(?:to )?score (?:in )?both halves(?: (yes|no))?'), (m) => ({ kind: 'team_yes', market: 'TO SCORE IN BOTH HALVES', yes: yn(m[2]) })],
+  [R('(?:to )?(?:score first|first to score|first goal|1st goal)'), () => ({ kind: 'first_goal' })],
+  [R('(?:most corners|corner 1x2)'), () => ({ kind: 'corner_win' })],
+  [R('(?:dnb|draw no bet)'), () => ({ kind: 'dnb' })],
+  [R('(?:win or draw|or draw|double chance|dc)'), () => ({ kind: 'dc' })],
+  [R('(?:to )?draw'), () => ({ kind: 'draw' })],
+  [R('(?:to win|wins?|ml|moneyline|1x2)'), () => ({ kind: 'win' })],
 ];
 
 /**
  * "bet on arsenal over 1.5 for 100" -> { team: 'arsenal', opponent: null, pick: { kind: 'total', over: true, line: 1.5 },
- * stake: 100, sport: null }. Null when the text is not a bet command (then it is a question for the assistant).
+ * stake: 100, sport: null }. With no pick wording the whole rest is the team and the pick is "win" for now
+ * (`pick.implicit`): once the games are known, the words after the team name become a free-text pick.
+ * Null when the text is not a bet command (then it is a question for the assistant).
  */
 export function parseBetCommand(text) {
   const t = String(text ?? '').toLowerCase().replace(/[’']/g, "'").replace(/[,!?]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -45,15 +85,24 @@ export function parseBetCommand(text) {
   // sport words help find the right match ("bet on lakers win nba")
   let sport = null;
   rest = rest.replace(/\b(?:in the |in )?(nba|basketball|football|soccer)\b/g, (w, x) => { sport = /nba|basketball/.test(x) ? 'basketball' : 'soccer'; return ''; })
+    .replace(/\b(?:ht ?\/ ?ft|ht-ft|half ?time ?\/? ?full ?time)\b/g, 'htft') // before "ht" is read as the 1st half
     .replace(/\s+/g, ' ').trim();
-  let team = rest, pick = { kind: 'win' }; // "bet on arsenal" = arsenal to win
+  // part of the game: "1st half", "second half", "3rd quarter", "1h", "ht", "2h", "q1"
+  let period = null;
+  rest = rest.replace(/\b(?:in the |in )?(?:(1st|first|2nd|second|3rd|third|4th|fourth) (half|quarter)|(1h|h1|ht|fh|2h|h2|sh|q[1-4]|[1-4]q))\b/g, (w, ord, unit, short) => {
+    if (short) period = /q/.test(short) ? `q${short.replace(/\D/g, '')}` : /^(2h|h2|sh)$/.test(short) ? 'h2' : 'h1';
+    else period = unit === 'quarter' ? `q${ORD[ord]}` : ORD[ord] <= 2 ? `h${ORD[ord]}` : period;
+    return '';
+  }).replace(/\s+/g, ' ').trim();
+  let team = rest, pick = { kind: 'win', implicit: true }; // "bet on arsenal" = arsenal to win
   for (const [re, make] of PICKS) {
     const m = re.exec(rest);
     if (m) { team = m[1]; pick = make(m); break; }
   }
+  if (period) pick = { ...pick, period };
   team = team.replace(/^(?:the )/, '').replace(/ (?:to|in|for)$/, '').trim();
   const vs = /^(.+?) (?:vs\.?|v|versus|against|-) (.+)$/.exec(team);
-  const out = { team: vs ? vs[1].trim() : team, opponent: vs ? vs[2].trim() : null, pick, stake, sport };
+  const out = { team: vs ? vs[1].trim() : team, opponent: vs ? vs[2].trim() : null, pick, stake, sport, rest };
   return out.team.length >= 2 && !/^\d/.test(out.team) ? out : null;
 }
 
@@ -73,71 +122,144 @@ export function findMatches(cmd, matches, now = new Date()) {
   return out.sort((x, y) => y.score - x.score || (y.rec.live ? 1 : 0) - (x.rec.live ? 1 : 0) || x.rec.start - y.rec.start);
 }
 
-const line = (x) => String(x);
-const ladderLines = (ladder) => ladder.map((l) => l.point).join(', ');
+/**
+ * "arsenal saka to score" has no pick wording the bot knows: find where the team name ends (the
+ * clearest match, longer names first on a tie) and keep the rest as a free-text pick. Null if the
+ * whole text is the team name.
+ */
+export function splitTeam(cmd, matches, now = new Date()) {
+  const text = cmd.rest ?? cmd.team;
+  const vs = /^(.+?) (?:vs\.?|v|versus|against|-) (.+)$/.exec(text);
+  const key = vs ? 'opponent' : 'team';
+  const words = (vs ? vs[2] : text).split(' ');
+  cmd = { ...cmd, team: vs ? vs[1].replace(/^(?:the )/, '') : cmd.team, opponent: null };
+  let best = null;
+  for (let k = 1; k <= words.length; k++) {
+    const c = { ...cmd, [key]: words.slice(0, k).join(' ') };
+    const found = findMatches(c, matches, now);
+    const score = found[0]?.score ?? 0;
+    if (score && (!best || score >= best.score)) best = { k, score, c, found };
+  }
+  if (!best || best.k === words.length) return null;
+  return { k: best.k, score: best.score, cmd: { ...best.c, pick: { kind: 'free', phrase: words.slice(best.k).join(' '), ...(cmd.pick.period ? { period: cmd.pick.period } : {}) } }, found: best.found };
+}
 
-/** Betika's market title, button label and price for the pick: { market, label, odds, text, gradeMarket } or { error }. */
-export function pickOn(rec, pick, side) {
-  const spec = SPORTS[rec.sport];
-  if (!spec) return { error: `${rec.sport} is not a sport the bot knows` };
-  const team = side === '1' ? rec.home : rec.away;
-  const i = side === '1' ? 0 : 1;
+const STOP = new Set(['to', 'the', 'a', 'an', 'will', 'in', 'of', 'on', 'be', 'and', '&', '-', 'match', 'game', 'bet', 'for', 'with']);
+const words = (s) => String(s).toLowerCase().replace(/[(),[\]]/g, ' ').split(/[\s&]+/).filter((w) => w && !STOP.has(w));
+// your word inside Betika's ("score" in "goalscorer"), or Betika's word plus a plural ending ("bookings"); numbers exactly
+const same = (p, c) => p === c || (!/\d/.test(p) && !/\d/.test(c) && ((p.length >= 4 && c.includes(p)) || (c.length >= 4 && p.startsWith(c) && p.length - c.length <= 2)));
+
+/** Free text against every button of the game: { entry } or { error }. All the words must be found. */
+export function freePick(book, rec, side, phrase, period) {
+  let p = phrase.replace(/\bgg\b/g, 'both teams to score yes').replace(/\bng\b/g, 'both teams to score no').replace(/\bbtts\b/g, 'both teams to score')
+    .replace(/\bcards?\b/g, 'bookings').replace(/\bfirst\b/g, '1st').replace(/\bsecond\b/g, '2nd').replace(/(?<!teams )\bto score\b(?! (?:first|1st|last))/g, 'anytime goalscorer');
+  if (period) p = `${PERIODS[period][1]} ${p}`;
+  const want = words(p);
+  if (!want.length) return { error: 'tell me what to bet on after the team name' };
+  const own = words(side === '1' ? rec.home : rec.away), other = words(side === '1' ? rec.away : rec.home);
+  const scored = [];
+  for (const e of book) {
+    const side1 = (t) => (t === '1' ? words(rec.home) : t === '2' ? words(rec.away) : t === 'x' ? ['draw'] : []);
+    const have = [...words(e.name), ...words(e.label), ...words(e.label).flatMap(side1)];
+    if (!want.every((w) => have.some((h) => same(w, h)))) continue;
+    // a market named after the other team only if you named it too
+    if (other.every((w) => words(e.name).includes(w)) && !other.every((w) => want.includes(w))) continue;
+    const mine = own.every((w) => have.includes(w)) ? 1 : 0;
+    scored.push({ e, mine, extra: have.length - want.length });
+  }
+  scored.sort((a, b) => b.mine - a.mine || a.extra - b.extra);
+  if (!scored.length) return { error: `I couldn't find "${phrase}" among this game's ${new Set(book.map((e) => e.name)).size} Betika markets. Try Betika's own words, e.g. "total corners over 9.5"` };
+  const [a, b] = scored;
+  if (b && b.mine === a.mine && b.extra === a.extra) {
+    const opts = scored.filter((x) => x.mine === a.mine && x.extra === a.extra).slice(0, 4).map((x) => `${titleCase(x.e.name)}: ${x.e.label}`);
+    return { error: `"${phrase}" fits more than one bet - say which: ${opts.join(' | ')}` };
+  }
+  return { entry: a.e };
+}
+
+/** Where else this game offers a line, e.g. ' 55.5 is on: 1st Quarter - Total; 1st Half - Memphis Total' ('' if nowhere). */
+function lineElsewhere(book, label, not) {
+  const names = [...new Set(book.filter((e) => U(e.label) === label && !not.includes(U(e.name))).map((e) => titleCase(e.name)))];
+  return names.length ? ` ${label.replace(/^\D+ /, '')} is on: ${names.slice(0, 5).join('; ')}` : '';
+}
+
+/**
+ * The button for a pick in the game's market list (BetikaAPI.matchMarkets):
+ * { market, label, odds, text, gradeMarket } or { error }. side '1'/'2' = the named team is Betika's first/second team.
+ */
+export function pickOn(rec, pick, side, book) {
+  const spec = SPORTS[rec.sport] ?? {};
+  const P = pick.period ? PERIODS[pick.period][0] : '';
+  const per = pick.period ? ` (${PERIODS[pick.period][1]})` : '';
+  const team = side === '1' ? rec.home : rec.away, T = U(team);
+  const OUL = pick.line != null ? `${pick.over ? 'OVER' : 'UNDER'} ${pick.line}` : null;
+  const ouText = OUL ? `${pick.over ? 'over' : 'under'} ${pick.line}` : '';
+  const resCode = (r) => (r === 'draw' ? 'X' : r === 'dc' ? (side === '1' ? '1/X' : 'X/2') : side);
+  const resText = (r) => (r === 'draw' ? 'Draw' : r === 'dc' ? `${team} or draw` : `${team} to win`);
+  const what = (names) => titleCase(names[0]);
+  // find the button: market name (exact, or the start of it for "CORRECT SCORE [2:0]" in play) + its label
+  const want = (names, label, text, { prefix = false } = {}) => {
+    const inMarket = book.filter((e) => names.some((n) => (prefix ? U(e.name).startsWith(n) : U(e.name) === n)));
+    const e = inMarket.find((x) => U(x.label) === U(label));
+    if (e) return { market: e.name, label: e.label, odds: e.price, text, gradeMarket: pick.kind, ...(pick.kind === 'win' && !pick.period ? { outcome: team } : {}) };
+    if (OUL) {
+      const lines = [...new Set(inMarket.map((x) => Number(/(\d+(?:\.\d+)?)$/.exec(x.label)?.[1])).filter(Number.isFinite))].sort((a, b) => a - b);
+      const elsewhere = lineElsewhere(book, U(label), names);
+      return { error: lines.length ? `Betika has no ${pick.line} line for ${what(names)}. Lines on offer: ${lines.join(', ')}.${elsewhere}`
+        : `Betika has no ${what(names)} prices for this game right now.${elsewhere}` };
+    }
+    return { error: inMarket.length ? `Betika's ${what(names)} market has no "${label}" button right now (it has: ${[...new Set(inMarket.map((x) => x.label))].slice(0, 8).join(', ')})`
+      : `Betika has no ${what(names)} market for this game right now` };
+  };
   switch (pick.kind) {
-    case 'win': {
-      const odds = rec.winner?.[i];
-      return odds ? { market: spec.h2h.title, label: side, odds, text: `${team} to win`, gradeMarket: 'h2h', outcome: team }
-        : { error: 'Betika has no match-winner price for this game right now' };
+    case 'win': return want(P ? [`${P}1X2`] : [U(spec.h2h?.title ?? '1X2'), '1X2'], side, `${team} to win${per}`);
+    case 'draw': return want([`${P}1X2`], 'X', `Draw${per}`);
+    case 'dc': return want([`${P}DOUBLE CHANCE`], resCode('dc'), `${team} or draw (double chance)${per}`);
+    case 'dnb': return want(P ? [`${P}DRAW NO BET`] : [U(spec.drawNoBet?.title ?? 'WHO WILL WIN? (IF DRAW, MONEY BACK)'), 'DRAW NO BET'], side, `${team} draw no bet${per}`);
+    case 'total': return want(P ? [`${P}TOTAL`] : [U(spec.totals?.title ?? 'TOTAL'), 'TOTAL'], OUL, `${titleCase(ouText)} (match total)${per}`);
+    case 'team_total': return want(P ? [`${P}${T} TOTAL`] : [`${T} ${U(spec.teamTotals?.titleSuffix ?? 'TOTAL')}`, `${T} TOTAL`], OUL, `${team} ${ouText}${per}`);
+    case 'btts': return want(P ? [`${P}BOTH TEAMS TO SCORE`] : ['BOTH TEAMS TO SCORE (GG/NG)', 'BOTH TEAMS TO SCORE'], pick.yes ? 'YES' : 'NO', `Both teams to score: ${pick.yes ? 'Yes' : 'No'}${per}`);
+    case 'cs': {
+      const [h, a] = side === '1' ? [pick.mine, pick.theirs] : [pick.theirs, pick.mine];
+      return want([`${P}CORRECT SCORE`], `${h}:${a}`, `Correct score ${rec.home} ${h}-${a} ${rec.away}${per}`, { prefix: true });
     }
-    case 'draw':
-      if (!spec.h2h.draw) return { error: `${spec.title} has no draw market` };
-      return rec.draw ? { market: spec.h2h.title, label: 'X', odds: rec.draw, text: 'Draw', gradeMarket: 'h2h', outcome: 'Draw' }
-        : { error: 'Betika has no draw price for this game right now' };
-    case 'dc': {
-      const key = side === '1' ? '1X' : 'X2';
-      const odds = spec.doubleChance && rec.doubleChance?.[key];
-      return odds ? { market: spec.doubleChance.title, label: side === '1' ? '1/X' : 'X/2', odds, text: `${team} or draw (double chance)`, gradeMarket: 'double_chance' }
-        : { error: 'Betika has no double chance price for this game right now' };
+    case 'htft': return want(['HALFTIME/FULLTIME'], pick.code, `Half-time/full-time ${pick.code} (1 = ${rec.home}, X = draw, 2 = ${rec.away})`);
+    case 'res_total':
+      return want(pick.res === 'dc' ? [`${P}DOUBLE CHANCE & TOTAL`] : [`${P}1X2 & TOTAL`, `WINNER & ${U(spec.totals?.title ?? 'TOTAL')}`], `${resCode(pick.res)} & ${OUL}`, `${resText(pick.res)} and ${ouText}${per}`);
+    case 'res_btts':
+      return want(pick.res === 'dc' ? [`${P}DOUBLE CHANCE & BOTH TEAMS TO SCORE`] : [`${P}1X2 & BOTH TEAMS TO SCORE`], `${resCode(pick.res)} & ${pick.yes ? 'YES' : 'NO'}`,
+        `${resText(pick.res)} and both teams to score: ${pick.yes ? 'Yes' : 'No'}${per}`);
+    case 'corners': return want([`${P}TOTAL CORNERS`], OUL, `Total corners ${ouText}${per}`);
+    case 'bookings': return want([`${P}TOTAL BOOKINGS`], OUL, `Total bookings ${ouText}${per}`, { prefix: true });
+    case 'multigoals': return want([pick.team ? `${P}${T} MULTIGOALS` : `${P}MULTIGOALS`], pick.range.toUpperCase(), `${pick.team ? `${team} ` : ''}multigoals ${pick.range}${per}`);
+    case 'exact': return want([pick.team ? `${P}${T} EXACT GOALS` : `${P}EXACT GOALS`], pick.n, `${pick.team ? `${team} ` : ''}exactly ${pick.n} goals${per}`);
+    case 'hcp': {
+      if (!Number.isInteger(pick.n) || pick.n === 0) return { error: 'the handicap must be a whole number of goals, e.g. "arsenal -1"' };
+      const g = Math.abs(pick.n), give = pick.n < 0; // -1: the team starts a goal behind
+      const hcp = (side === '1') === give ? `0:${g}` : `${g}:0`;
+      return want([`${P}HANDICAP (1X2)`], `${side} (${hcp})`, `${team} ${pick.n > 0 ? '+' : ''}${pick.n} (3-way handicap)${per}`);
     }
-    case 'dnb': {
-      const odds = spec.drawNoBet && rec.drawNoBet?.[i];
-      return odds ? { market: spec.drawNoBet.title, label: side, odds, text: `${team} draw no bet`, gradeMarket: 'draw_no_bet' }
-        : { error: 'Betika has no draw no bet price for this game right now' };
-    }
-    case 'total': {
-      if (!spec.totals) return { error: `the bot has no totals market for ${spec.title}` };
-      const l = (rec.totals ?? []).find((x) => x.point === pick.line);
-      const word = pick.over ? 'Over' : 'Under';
-      if (!l) return { error: rec.totals?.length ? `Betika has no ${line(pick.line)} line for this game. Lines on offer: ${ladderLines(rec.totals)}` : 'Betika has no over/under prices for this game right now' };
-      return { market: spec.totals.title, label: `${word} ${l.point}`, odds: pick.over ? l.over : l.under, text: `${word} ${l.point} (match total)`, gradeMarket: 'totals' };
-    }
-    case 'team_total': {
-      const word = pick.over ? 'Over' : 'Under';
-      // soccer: Betika's own team-goals buttons; basketball: the team totals ladder
-      const prop = (rec.props ?? []).find((p) => p.kind === 'team_total' && p.rule?.team?.side === side
-        && p.rule.team.line === pick.line && p.rule.team.over === pick.over);
-      if (prop) return { market: prop.title, label: prop.label, odds: prop.price, text: `${team} ${word.toLowerCase()} ${pick.line} goals`, gradeMarket: 'soccer_props' };
-      const ladder = spec.teamTotals && rec.teamTotals?.[side === '1' ? 'home' : 'away'];
-      const l = ladder?.find((x) => x.point === pick.line);
-      if (l) return { market: `${team} ${spec.teamTotals.titleSuffix}`, label: `${word} ${l.point}`, odds: pick.over ? l.over : l.under, text: `${team} ${word.toLowerCase()} ${l.point}`, gradeMarket: 'team_totals' };
-      return { error: `Betika has no ${team} ${word.toLowerCase()} ${line(pick.line)} price for this game right now` };
-    }
-    case 'btts': {
-      const prop = (rec.props ?? []).find((p) => p.kind === 'btts' && p.rule?.btts === pick.yes);
-      return prop ? { market: prop.title, label: prop.label, odds: prop.price, text: `Both teams to score: ${pick.yes ? 'Yes' : 'No'}`, gradeMarket: 'soccer_props' }
-        : { error: 'Betika has no both-teams-to-score price for this game right now' };
+    case 'team_yes': return want([`${P}${T} ${pick.market}`], pick.yes ? 'YES' : 'NO', `${team} ${pick.market.toLowerCase()}: ${pick.yes ? 'Yes' : 'No'}${per}`);
+    case 'first_goal': return want([`${P}1ST GOAL`], side, `${team} to score first${per}`);
+    case 'corner_win': return want([`${P}CORNER 1X2`], side, `${team} most corners${per}`);
+    case 'free': {
+      const r = freePick(book, rec, side, pick.phrase, pick.period);
+      return r.error ? r : { market: r.entry.name, label: r.entry.label, odds: r.entry.price, text: `${titleCase(r.entry.name)}: ${r.entry.label}`, gradeMarket: 'other' };
     }
     default: return { error: 'I did not understand the pick' };
   }
 }
 
 const HELP = ['Write it like: "bet on arsenal over 1.5 for 100".',
-  'Picks: win, draw, win or draw, draw no bet, over/under 2.5, team over 1.5, btts / btts no.',
+  'Picks: win, draw, win or draw, draw no bet, over/under 2.5, team over 1.5, btts / btts no, correct score 2-1, -1 (handicap), win and over 2.5, win and btts, htft 1/1, multigoals 2-3, exact goals 2, clean sheet, win to nil, to score first, corners over 9.5, cards over 3.5.',
+  'Halves and quarters: "1st half over 0.5", "2nd half btts", "1st quarter under 55.5", "1st half team under 55.5".',
+  'Anything else on the Betika page: use its words, e.g. "bet on arsenal saka to score" or "bet on arsenal 1st booking".',
   'Add "vs chelsea" if the team name could be another club. Without a stake, your usual stake is used.'];
 
 export class ManualBets {
   /**
    * s: main account settings; store: its bet log; client: its Betika browser (null = bot not scanning);
-   * feed: BetikaAPI for looking matches up.
+   * feed: BetikaAPI for looking matches and their markets up.
    */
   constructor({ s, store, client, feed, notify = async () => {}, log = console, clock = () => new Date(), sports = ['soccer', 'basketball'] }) {
     Object.assign(this, { s, store, client, feed, notify, log, clock, sports });
@@ -173,7 +295,7 @@ export class ManualBets {
 
   /** Look a command up. Null if the text isn't a bet command; else { title, lines, confirm?, suggest }. */
   async preview(text) {
-    const cmd = parseBetCommand(text);
+    let cmd = parseBetCommand(text);
     if (!cmd) return null;
     if (!this.client) return { title: 'Bets can\'t be placed right now', lines: ['Bet commands work while the bot is scanning with Betika on (BETIKA_ENABLED=true), not in dashboard-only mode.'], suggest: [] };
     const stake = cmd.stake ?? (this.s.betikaFixedStake > 0 ? Math.floor(this.s.betikaFixedStake) : this.s.betikaMinStake);
@@ -181,31 +303,39 @@ export class ManualBets {
     if (why) return { title: 'Bet not placed', lines: [why], suggest: [] };
     let matches;
     try { matches = await this.lookup(cmd); } catch (e) { return { title: 'Betika not reachable', lines: [e.message], suggest: [] }; }
-    const found = findMatches(cmd, matches, this.clock());
+    const now = this.clock();
+    let found = findMatches(cmd, matches, now);
+    // no pick wording: the words after the team name are the pick ("arsenal saka to score")
+    // and pick wording whose team part has extra words ("arsenal saka to score first"): the clear team name, then the rest as free text
+    const split = splitTeam(cmd, matches, now);
+    if (split && (cmd.pick.implicit ? !found.length || split.score >= found[0].score : split.score === 1 && split.score > (found[0]?.score ?? 0))) ({ cmd, found } = split);
     const who = cmd.opponent ? `${cmd.team} vs ${cmd.opponent}` : cmd.team;
     if (!found.length) return { title: `No game found for "${who}"`, lines: ['Betika has no upcoming or live game for that name. Check the spelling, or add the other team: "bet on arsenal vs chelsea over 1.5".', ...HELP.slice(1)], suggest: [] };
     const best = found[0];
     const others = found.slice(1).filter((f) => f.rec.parentMatchId !== best.rec.parentMatchId && f.score >= 0.9).slice(0, 3);
-    const p = pickOn(best.rec, cmd.pick, best.side);
     const game = `${best.rec.home} vs ${best.rec.away}`;
     const when = best.rec.live ? `LIVE now${best.rec.score ? `, ${best.rec.score}` : ''}${best.rec.clock ? ` (${best.rec.clock}')` : ''}`
       : new Date(best.rec.start).toLocaleString('en-GB', { timeZone: 'Africa/Nairobi', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + ' (Kenya time)';
-    if (p.error) return { title: 'Can\'t place that', lines: [`${game}, ${when}`, `${p.error}.`], suggest: [] };
+    let book;
+    try { book = await this.feed.matchMarkets(best.rec); } catch (e) { return { title: 'Betika not reachable', lines: [`${game}, ${when}`, `Couldn't load its markets: ${e.message}`], suggest: [] }; }
+    const p = pickOn(best.rec, cmd.pick, best.side, book);
+    if (p.error) return { title: 'Can\'t place that', lines: [`${game}, ${when}`, `${p.error.replace(/\.$/, '')}.`], suggest: [] };
     const token = crypto.randomBytes(16).toString('hex');
     const live = !!this.s.betikaLive;
     const tax = this.s.winningsTax?.betika ?? 0;
     const payout = stake + (stake * p.odds - stake) * (1 - tax);
     this.cleanup();
-    this.pending.set(token, { at: +this.clock(), cmd, stake, live, rec: best.rec, pick: p, text });
+    this.pending.set(token, { at: +now, cmd, stake, live, rec: best.rec, pick: p, text });
     return {
       title: live ? 'Place this bet?' : 'Dry run - place this bet?',
       lines: [
         `${game} - ${when}${best.rec.competition ? `, ${best.rec.competition}` : ''}`,
-        `${p.text} @ ${p.odds}`,
+        `${p.text[0].toUpperCase()}${p.text.slice(1)} @ ${p.odds}`,
+        `On Betika: ${titleCase(p.market)} -> ${p.label}`,
         `Stake ${kes(stake)}, returns about ${kes(payout)} if it wins${tax ? ' (after tax)' : ''}.`,
         live ? 'This is a REAL bet on your Betika account.' : 'BETIKA_LIVE is off, so the slip is filled and checked but not placed.',
         ...(others.length ? [`Not this game? Also found: ${others.map((o) => `${o.rec.home} vs ${o.rec.away}`).join('; ')}. Add "vs <team>" to pick one.`] : []),
-        'Confirm within 2 minutes. If the price drops before it is placed, it is not placed.',
+        `Confirm within 2 minutes. If the price drops below ${floorOf(p.odds)} (1% under) before it is placed, it is not placed.`,
       ],
       confirm: token, stake, odds: p.odds, real: live, suggest: [],
     };
@@ -229,7 +359,7 @@ export class ManualBets {
     const { rec, pick } = p;
     const bet = {
       parentMatchId: rec.parentMatchId, ...(rec.live ? { liveMatchId: rec.liveMatchId } : {}),
-      market: pick.market, label: pick.label, minOdds: pick.odds, minEffectiveOdds: 0, stake: p.stake, live: p.live,
+      market: pick.market, label: pick.label, minOdds: floorOf(pick.odds), minEffectiveOdds: 0, stake: p.stake, live: p.live,
     };
     let result;
     const t0 = Date.now();
@@ -273,6 +403,8 @@ function explain(r, p) {
     case 'unknown': return ['Betika did not confirm it. Check My Bets on Betika before trying again.'];
     case 'price_moved': return [`Betika now offers ${r.odds ?? '?'} (you were shown ${p.pick.odds}). Type the command again for the new price.`];
     case 'insufficient_balance': return [`Betika says the balance${r.balance != null ? ` (${kes(r.balance)})` : ''} is too low.`];
+    case 'market_not_found': case 'outcome_not_found':
+      return [`The bot couldn't find "${p.pick.market}" / "${p.pick.label}" on Betika's match page, so nothing was placed. Some markets sit on another tab of the page; tell me which one and I'll add it.`];
     case 'not_logged_in': return ['The bot is not logged in to Betika. Run: node bin/ev-bot.js login (with the bot stopped).'];
     default: return [r.message ? String(r.message) : `Betika said: ${r.status}.`];
   }
