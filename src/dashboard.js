@@ -133,7 +133,10 @@ export function startDashboard({ store, s, port = 3000, log = console, state = b
       if (reload) for (const a of accts) a.store.reload();
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       // a hedge alert waiting for your tap (main account), shown at the top of the page
-      return res.end(JSON.stringify({ ...accountData(accts, url.searchParams.get('account'), state), hedgeAlert: bets?.currentAlert?.() ?? null }));
+      // live bets: the games in play this account has money on (Betika live feed, cached 15 s)
+      const acct = accts.find((x) => x.name === url.searchParams.get('account')) ?? accts[0];
+      const liveBets = bets?.liveBoard ? await bets.liveBoard(acct.store).catch(() => []) : [];
+      return res.end(JSON.stringify({ ...accountData(accts, url.searchParams.get('account'), state), hedgeAlert: bets?.currentAlert?.() ?? null, liveBets }));
     }
     if (url.pathname === '/api/ask') {
       if (reload) for (const a of accts) a.store.reload();
@@ -233,6 +236,14 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
 .hgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-top:8px}.hgrid>div{background:var(--bg);border-radius:8px;padding:8px 10px}.hgrid .k{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)}.hgrid .v{font-weight:600;font-variant-numeric:tabular-nums}.hgrid .s{font-size:12px;color:var(--mut)}
 .hedge-alert{border:2px solid var(--warn);background:var(--warnbg);border-radius:12px;padding:12px 14px;margin-bottom:12px}.hedge-alert .tt{font-weight:700;font-size:15px}.hedge-alert p{margin:4px 0;white-space:pre-wrap}.hedge-alert .muted{font-size:12px}
 .bet-result{margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
+.lives{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px;margin-top:8px}.live{border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.live .meta{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:12px;color:var(--mut)}.live .meta .now{font-weight:700;color:var(--bad)}
+.live .sb{display:grid;grid-template-columns:1fr auto;gap:2px 10px;margin:6px 0;font-size:15px}.live .sb .n{font-weight:600}.live .sb .p{font-weight:700;font-variant-numeric:tabular-nums;text-align:right}
+.live .per{font-size:12px;color:var(--mut);font-variant-numeric:tabular-nums}
+.live table.st{width:100%;font-size:12px;margin:6px 0;border-collapse:collapse}.live table.st td{padding:2px 4px;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}.live table.st{table-layout:fixed}.live table.st td:not(:first-child){text-align:center;width:30%}.live table.st td.tn{overflow:hidden;text-overflow:ellipsis;color:var(--mut)}
+.live .lb{border-top:1px solid var(--line);padding-top:6px;margin-top:6px;font-size:13px}.live .lb+.lb{margin-top:4px}.live .lb .h{display:flex;gap:6px;align-items:baseline;flex-wrap:wrap}.live .lb .sel{font-weight:600}
+.live .lb .tag{font-size:10px;font-weight:700;padding:0 6px;border-radius:999px;background:var(--accbg);color:var(--acc)}.live .lb .tag.w{background:var(--warnbg);color:var(--warn)}
+.live .lb .x{color:var(--mut);font-size:12px;font-variant-numeric:tabular-nums}.live .lb .good{color:var(--ok);font-weight:600}.live .lb .bad{color:var(--bad);font-weight:600}.live .lb .even{color:var(--warn);font-weight:600}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.chips button{font-size:12px;padding:4px 10px;border-radius:999px;color:var(--acc)}
 </style></head><body>
 <header><h1>EV Bot</h1><div class="seg" id="accts" role="group" aria-label="Betika account" hidden></div><div class="pills" id="pills"></div><button type="button" class="ctl" id="ctl" hidden></button><div class="muted" id="updated"></div></header>
@@ -240,6 +251,7 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
 <section class="hedge-alert" id="hedgealert" aria-live="assertive" hidden></section>
 <section class="alerts" id="alerts" aria-live="polite"></section>
 <section class="tiles" id="tiles"></section>
+<section class="card" aria-label="Live bets"><h2>Live bets</h2><div class="muted" id="livenote"></div><div class="lives" id="lives" aria-live="polite"></div></section>
 <section class="card" aria-label="Ask the bot">
   <h2>Ask the bot</h2>
   <div class="chat-log" id="chatlog" aria-live="polite"></div>
@@ -414,6 +426,7 @@ async function refresh() {
   const nextCurve = d.curve ?? { real: [], dryRun: [] };
   if (JSON.stringify(nextCurve) !== JSON.stringify(curveData)) { curveData = nextCurve; if (focusIdx == null) { drawChart(); drawCurveTable(); } }
   drawHedges(d);
+  drawLive(d);
   table($('bets'), [
     { h: 'Time', f: (b) => time(b.at) }, { h: 'Game', f: (b) => b.matchup }, { h: 'Pick', f: (b) => b.selection + (b.inPlay ? '  · LIVE' : '') },
     { h: 'Odds', num: 1, f: (b) => b.odds ? Number(b.odds).toFixed(2) : '' }, { h: 'Stake', num: 1, f: (b) => b.stake ?? '' },
@@ -427,6 +440,56 @@ async function refresh() {
 }
 // ---------------------------------------------------------------- hedges
 const sgn = (x) => (x >= 0 ? '+' : '−') + kes(Math.abs(x));
+function drawLive(d) {
+  const games = d.liveBets ?? [], box = $('lives');
+  $('livenote').textContent = games.length
+    ? 'Games in play you have money on. Score, minute and stats from the Betika live feed, updated every 15 seconds.'
+    : 'No running bets on games in play right now. When a game you have bet on starts, it shows here with the minute, score and stats.';
+  const kes = (n) => 'KES ' + Math.round(n).toLocaleString('en-US');
+  box.replaceChildren(...games.map((g) => {
+    const c = el('div', null, 'live');
+    const meta = el('div', null, 'meta');
+    meta.append(el('span', 'LIVE' + (g.clock ? ' ' + g.clock : ''), 'now'));
+    if (g.period) meta.append(el('span', g.period));
+    if (g.competition) meta.append(el('span', g.competition));
+    c.append(meta);
+    const sc = /^(\\d+):(\\d+)$/.exec(g.score || '');
+    const sb = el('div', null, 'sb');
+    sb.append(el('span', g.home, 'n'), el('span', sc ? sc[1] : '-', 'p'), el('span', g.away, 'n'), el('span', sc ? sc[2] : '-', 'p'));
+    c.append(sb);
+    const per = [];
+    if (g.htScore) per.push('HT ' + g.htScore.replace(':', '-'));
+    if (g.sport !== 'soccer' && (g.periods || []).length) {
+      const name = g.sport === 'basketball' ? 'Q' : g.sport === 'tennis' ? 'Set ' : 'P';
+      for (const p of g.periods) per.push(name + p.n + ' ' + p.score.replace(':', '-'));
+    }
+    if (per.length) c.append(el('div', per.join('  ·  '), 'per'));
+    if (g.stats) {
+      const t = el('table', null, 'st');
+      const hr = el('tr'); hr.append(el('td', ''), el('td', g.home, 'tn'), el('td', g.away, 'tn')); t.append(hr);
+      for (const [k, v] of [['Corners', g.stats.corners], ['Yellow cards', g.stats.yellow], ['Red cards', g.stats.red]]) {
+        const r = el('tr'); r.append(el('td', k), el('td', String(v[0])), el('td', String(v[1]))); t.append(r);
+      }
+      c.append(t);
+    }
+    for (const b of g.bets) {
+      const r = el('div', null, 'lb');
+      const h = el('div', null, 'h');
+      h.append(el('span', b.selection, 'sel'));
+      const tag = { bot: 'BOT', yours: 'YOURS', hedge: 'HEDGE', 'auto-hedge': 'AUTO-HEDGE' }[b.kind];
+      h.append(el('span', tag, 'tag' + (b.kind.includes('hedge') ? ' w' : '')));
+      if (b.hedged) h.append(el('span', 'HEDGED', 'tag w'));
+      if (b.unconfirmed) h.append(el('span', 'UNCONFIRMED', 'tag w'));
+      r.append(h);
+      r.append(el('div', kes(b.stake) + ' @ ' + b.odds + '  ·  to win ' + kes(b.toWin), 'x'));
+      if (b.standing) r.append(el('div', ({ good: '✓ ', bad: '✗ ', even: '• ' })[b.standing.tone] + b.standing.text, b.standing.tone));
+      if (b.pace) r.append(el('div', b.pace, 'x'));
+      c.append(r);
+    }
+    return c;
+  }));
+}
+
 function drawHedges(d) {
   const a = d.autoHedge;
   $('hedgenote').textContent = a

@@ -267,7 +267,7 @@ export class BetikaAPI {
     return parseListings({ data: open }, { data: open }, spec, sport).map((rec) => {
       const m = byParent.get(rec.parentMatchId);
       return { ...rec, live: true, liveMatchId: String(m.match_id), clock: m.match_time, period: m.event_status, score: m.current_score,
-        redCards: (Number(m.home_red_card) || 0) + (Number(m.away_red_card) || 0) };
+        redCards: (Number(m.home_red_card) || 0) + (Number(m.away_red_card) || 0), ...liveStats(m, sport) };
     });
   }
 
@@ -289,6 +289,20 @@ export class BetikaAPI {
     else url.searchParams.set('parent_match_id', parentMatchId);
     return parseMarkets((await this.getJson(url, { tries: 2 })).data);
   }
+}
+
+/**
+ * What Betika's live feed tells about a game beyond the score (for the dashboard's Live bets):
+ * half-time score, each quarter's / set's / half's score, and in soccer corners and cards per team.
+ */
+export function liveStats(m, sport) {
+  const pair = (h, a) => [Number(h) || 0, Number(m[a]) || 0];
+  const ht = /^\d+:\d+$/.test(String(m.ht_score ?? '')) ? m.ht_score : null;
+  const periods = (Array.isArray(m.set_score) ? m.set_score : []).filter((x) => /^\d+:\d+$/.test(String(x?.score ?? ''))).map((x) => ({ n: String(x.set), score: x.score }));
+  const stats = sport === 'soccer'
+    ? { corners: pair(m.home_corners, 'away_corners'), yellow: pair(m.home_yellow_card, 'away_yellow_card'), red: pair(m.home_red_card, 'away_red_card') }
+    : null;
+  return { htScore: ht, periods, stats };
 }
 
 /** A match page's markets as flat buttons; closed markets/prices (live feed flags) and prices of 1 or less are dropped. */

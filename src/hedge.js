@@ -229,3 +229,76 @@ export function hedgeRows(bets, tax = 0) {
   }
   return rows.reverse().slice(0, 30);
 }
+
+/** Bets still running on games that may be in play: placed or unconfirmed, not settled, hedges included. */
+export function runningBets(bets, now = new Date()) {
+  return bets.filter((b) => b.live && ['placed', 'unknown'].includes(b.status) && !['won', 'lost', 'push'].includes(finalOutcome(b))
+    && (b.grade?.commenceTime ? now - new Date(b.grade.commenceTime) < 8 * 3600_000 : now - new Date(b.at) < 24 * 3600_000));
+}
+
+/**
+ * How a bet stands right now from the live score, in plain words: { text, tone: 'good'|'bad'|'even' }, or null
+ * when the score alone can't tell (a half/quarter/set market, a player market...). Full-game totals and results only.
+ */
+export function standing(b, rec) {
+  const sc = /^(\d+):(\d+)$/.exec(String(rec?.score ?? ''));
+  const pick = rec && pickOfBet(b, rec);
+  if (!sc || !pick) return null;
+  const h = Number(sc[1]), a = Number(sc[2]);
+  const M = U(pick.market), L = U(pick.label);
+  if (/HALF|QUARTER|PERIOD|SET|INNING|MAP|CORNER|CARD|BOOKING|PLAYER/.test(M)) return null;
+  const unit = rec.sport === 'soccer' ? 'goal' : rec.sport === 'basketball' ? 'pt' : 'game';
+  const n = (x) => `${x} ${unit}${x === 1 ? '' : 's'}`;
+  const ou = /^(OVER|UNDER) (\d+(?:\.\d+)?)$/.exec(L);
+  if (ou && /^TOTAL( |$)|^TOTAL GOALS/.test(M)) {
+    const team = M.includes(U(rec.home)) ? h : M.includes(U(rec.away)) ? a : null;
+    if (team == null && /HOME|AWAY/.test(M)) return null;
+    const pts = team ?? h + a, line = Number(ou[2]);
+    if (ou[1] === 'OVER') return pts > line ? { text: `won already (${pts})`, tone: 'good' } : { text: `needs ${n(Math.ceil(line - pts))} more (${pts} so far)`, tone: 'even' };
+    if (pts > line) return { text: `lost (${pts}, over the line)`, tone: 'bad' };
+    const room = Math.ceil(line - pts) - 1; // how many more it can take and still win
+    return { text: room ? `${n(room)} more allowed (${pts} so far)` : `no more allowed (${pts} so far)`, tone: room ? 'good' : 'even' };
+  }
+  if (/^1X2|^WINNER|^MONEYLINE|^MATCH WINNER|^DOUBLE CHANCE|^DRAW NO BET/.test(M)) {
+    const sides = L.split('/');
+    if (!sides.every((x) => ['1', '2', 'X'].includes(x))) return null;
+    const now = h > a ? '1' : h < a ? '2' : 'X';
+    if (now === 'X') {
+      if (/^DRAW NO BET/.test(M)) return { text: 'level - stake back if it ends so', tone: 'even' };
+      return sides.includes('X') ? { text: 'level - a draw wins it', tone: 'good' } : { text: 'level', tone: 'even' };
+    }
+    return sides.includes(now) ? { text: 'winning now', tone: 'good' } : { text: 'losing now', tone: 'bad' };
+  }
+  return null;
+}
+
+/**
+ * The dashboard's Live bets: each game in play you have money on, with the minute, score, period scores,
+ * Betika's stats (soccer: corners and cards) and every running bet on it - how it stands, hedges marked.
+ */
+export function liveBoard(bets, recs, now = new Date(), tax = 0) {
+  const games = new Map();
+  for (const b of runningBets(bets, now)) {
+    const rec = gameOf(b, recs.filter((r) => r.live));
+    if (!rec) continue;
+    if (!games.has(rec.parentMatchId)) {
+      games.set(rec.parentMatchId, {
+        id: rec.parentMatchId, sport: rec.sport, competition: rec.competition ?? '', home: rec.home, away: rec.away,
+        clock: rec.clock ?? null, period: rec.period ?? null, score: rec.score ?? null, htScore: rec.htScore ?? null,
+        periods: rec.periods ?? [], stats: rec.stats ?? null, bets: [],
+      });
+    }
+    const odds = b.odds ?? b.expectedOdds;
+    const pick = pickOfBet(b, rec);
+    let st = standing(b, rec);
+    const pace = pick && paceNote(rec, pick.market, pick.label);
+    // a basketball total that's fine now but on pace to lose: a warning, not a green tick
+    if (st?.tone === 'good' && pick && paceAgainst(rec, pick.market, pick.label)) st = { text: `${st.text} - but on pace to lose`, tone: 'even' };
+    games.get(rec.parentMatchId).bets.push({
+      selection: b.selection, stake: b.stake, odds, toWin: Math.round(b.stake * afterTax(odds, b.grade?.winningsTax ?? tax) - b.stake),
+      kind: b.hedgeOf ? (b.autoHedge ? 'auto-hedge' : 'hedge') : b.manual ? 'yours' : 'bot',
+      hedged: !!b.hedgedBy, unconfirmed: b.status !== 'placed', standing: st, pace,
+    });
+  }
+  return [...games.values()];
+}

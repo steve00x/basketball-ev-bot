@@ -12,7 +12,7 @@
 import crypto from 'node:crypto';
 import { SPORTS } from './sports.js';
 import { teamSimilarity } from './teamMatch.js';
-import { gameOf, hedgeRows, loseChance, openBets, pickOfBet, planGroup, planHedge, processing, sportOf } from './hedge.js';
+import { gameOf, hedgeRows, liveBoard, loseChance, openBets, pickOfBet, planGroup, planHedge, processing, runningBets, sportOf } from './hedge.js';
 import { botState } from './dashboard.js';
 import { isNba } from './sportradar.js';
 
@@ -557,6 +557,26 @@ export class ManualBets {
       this.busy = true; // a tap on the same bet waits ("busy") instead of hedging it twice
       try { await this.placeOne(item, !!s.betikaLive); } finally { this.busy = false; }
     }
+  }
+
+  /**
+   * Live bets for the dashboard: the games in play you have running bets on (this account's bet log),
+   * with minute, score and stats. Betika's live listings are fetched at most every 15 s, only for sports you have bets on.
+   */
+  async liveBoard(store = this.store) {
+    const now = this.clock();
+    const running = runningBets(store.data.bets ?? [], now);
+    const sports = [...new Set(running.map(sportOf).filter((x) => SPORTS[x]))];
+    if (!sports.length) return [];
+    this.liveCache ??= new Map();
+    const recs = (await Promise.all(sports.map(async (sp) => {
+      const hit = this.liveCache.get(sp);
+      if (hit && +now - hit.at < 15_000) return hit.recs;
+      const recs = await this.feed.liveMatches(sp).catch(() => hit?.recs ?? []);
+      this.liveCache.set(sp, { at: +now, recs });
+      return recs;
+    }))).flat();
+    return liveBoard(store.data.bets ?? [], recs, now, this.s.winningsTax?.betika ?? 0);
   }
 
   /** The hedge alert still waiting for a tap (for the dashboard), or null. */
