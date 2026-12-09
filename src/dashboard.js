@@ -7,6 +7,7 @@ import { dedupeKey, matchup, selection } from './scanner.js';
 import { breakdown, clv, warnings } from './insights.js';
 import { profitCurve, resultsSummary } from './settle.js';
 import { hedgeRows } from './hedge.js';
+import { arbBoard, marketName } from './arbs.js';
 
 /** Live status the scan loop updates; the dashboard reads it. */
 export const botState = {
@@ -44,6 +45,12 @@ export function dashboardData(store, s, state = botState, now = new Date()) {
     hedges: hedgeRows(bets, s.winningsTax?.betika ?? 0),
     autoHedge: s.autoHedge ? { minLoseChance: s.autoHedgeMinLoseChance, minSave: s.autoHedgeMinSave } : null,
     sportradar: typeof state.sportradar === 'function' ? state.sportradar() : null,
+    // arbitrage between your bookmakers from the last scan (only games not started; nothing older than 30 min)
+    arbs: s.arbs === false ? null : {
+      at: arbBoard.at,
+      list: arbBoard.at && now - new Date(arbBoard.at) < 30 * 60_000
+        ? arbBoard.list.filter((a) => !a.start || new Date(a.start) > now).map((a) => ({ ...a, marketName: marketName(a.market) })) : [],
+    },
     today: {
       placed: placedToday.length,
       staked: placedToday.reduce((t, b) => t + (b.stake ?? 0), 0),
@@ -244,6 +251,7 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
 .live .lb{border-top:1px solid var(--line);padding-top:6px;margin-top:6px;font-size:13px}.live .lb+.lb{margin-top:4px}.live .lb .h{display:flex;gap:6px;align-items:baseline;flex-wrap:wrap}.live .lb .sel{font-weight:600}
 .live .lb .tag{font-size:10px;font-weight:700;padding:0 6px;border-radius:999px;background:var(--accbg);color:var(--acc)}.live .lb .tag.w{background:var(--warnbg);color:var(--warn)}
 .live .lb .x{color:var(--mut);font-size:12px;font-variant-numeric:tabular-nums}.live .lb .good{color:var(--ok);font-weight:600}.live .lb .bad{color:var(--bad);font-weight:600}.live .lb .even{color:var(--warn);font-weight:600}
+.live .meta .arbm{color:var(--ok)}.live .arbg{font-weight:600;margin:6px 0 2px}.live .arbp{color:var(--ok);font-weight:600;font-size:13px;border-top:1px solid var(--line);padding-top:6px;margin-top:6px}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.chips button{font-size:12px;padding:4px 10px;border-radius:999px;color:var(--acc)}
 </style></head><body>
 <header><h1>EV Bot</h1><div class="seg" id="accts" role="group" aria-label="Betika account" hidden></div><div class="pills" id="pills"></div><button type="button" class="ctl" id="ctl" hidden></button><div class="muted" id="updated"></div></header>
@@ -252,6 +260,7 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
 <section class="alerts" id="alerts" aria-live="polite"></section>
 <section class="tiles" id="tiles"></section>
 <section class="card" aria-label="Live bets"><h2>Live bets</h2><div class="muted" id="livenote"></div><div class="lives" id="lives" aria-live="polite"></div></section>
+<section class="card" aria-label="Arbitrage" id="arbcard"><h2>Arbitrage</h2><div class="muted" id="arbnote"></div><div class="lives" id="arbs"></div></section>
 <section class="card" aria-label="Ask the bot">
   <h2>Ask the bot</h2>
   <div class="chat-log" id="chatlog" aria-live="polite"></div>
@@ -270,9 +279,10 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
 </section>
 <section class="card">
   <div class="chart-head">
-    <h2 style="margin:0">Profit by sport and market</h2>
+    <h2 style="margin:0">Profit by strategy, sport and market</h2>
     <div class="seg" role="group" aria-label="Which bets"><button id="bd-real" aria-pressed="true">Real bets</button><button id="bd-dry" aria-pressed="false">Dry runs</button></div>
   </div>
+  <h3>By strategy</h3><div class="scroll"><table id="bystrategy"></table></div>
   <div class="split">
     <div><h3>By sport</h3><div class="scroll"><table id="bysport"></table></div></div>
     <div><h3>By market</h3><div class="scroll"><table id="bymarket"></table></div></div>
@@ -427,6 +437,7 @@ async function refresh() {
   if (JSON.stringify(nextCurve) !== JSON.stringify(curveData)) { curveData = nextCurve; if (focusIdx == null) { drawChart(); drawCurveTable(); } }
   drawHedges(d);
   drawLive(d);
+  drawArbs(d);
   table($('bets'), [
     { h: 'Time', f: (b) => time(b.at) }, { h: 'Game', f: (b) => b.matchup }, { h: 'Pick', f: (b) => b.selection + (b.inPlay ? '  · LIVE' : '') },
     { h: 'Odds', num: 1, f: (b) => b.odds ? Number(b.odds).toFixed(2) : '' }, { h: 'Stake', num: 1, f: (b) => b.stake ?? '' },
@@ -490,6 +501,36 @@ function drawLive(d) {
   }));
 }
 
+function drawArbs(d) {
+  const a = d.arbs;
+  $('arbcard').hidden = !a;
+  if (!a) return;
+  const list = a.list ?? [];
+  const when = a.at ? ' Last checked ' + new Date(a.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '.' : ' Waiting for the first scan.';
+  $('arbnote').textContent = (list.length
+    ? 'Games where backing every outcome, each at the bookmaker paying most, wins whichever way it ends (after tax). The bot never places these: check every price is still there, then place all legs quickly.'
+    : 'No arbitrage between your bookmakers right now. Prices are compared on every scan.') + when;
+  const fmt = (t) => new Date(t).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  $('arbs').replaceChildren(...list.map((x) => {
+    const c = el('div', null, 'live');
+    const meta = el('div', null, 'meta');
+    meta.append(el('span', '+' + (x.margin * 100).toFixed(1) + '%', 'now arbm'));
+    meta.append(el('span', (x.market === 'h2h' && x.legs.length === 3 ? '1X2' : x.marketName) + (x.description ? ' - ' + x.description : '')));
+    if (x.start) meta.append(el('span', fmt(x.start)));
+    c.append(meta);
+    c.append(el('div', x.home + ' vs ' + x.away, 'sel arbg'));
+    for (const l of x.legs) {
+      const r = el('div', null, 'lb');
+      const h = el('div', null, 'h');
+      h.append(el('span', l.name + (l.point != null ? ' ' + l.point : ''), 'sel'), el('span', l.title, 'tag'));
+      r.append(h, el('div', 'KES ' + l.stake + ' @ ' + l.price + '  ·  returns KES ' + l.returns, 'x'));
+      c.append(r);
+    }
+    c.append(el('div', 'Total KES ' + x.total + '  ·  about +KES ' + x.profit + ' whichever wins', 'good arbp'));
+    return c;
+  }));
+}
+
 function drawHedges(d) {
   const a = d.autoHedge;
   $('hedgenote').textContent = a
@@ -538,6 +579,7 @@ function drawBreakdown() {
     { h: 'ROI', num: 1, f: (r) => signedPct(r.roi) }, { h: 'Avg EV', num: 1, f: (r) => pct(r.avgEv) },
     { h: 'CLV', num: 1, f: (r) => r.clv == null ? '' : ({ t: pct(r.clv) + ' (' + r.clvN + ')', c: r.clv > 0 ? 'pos' : 'neg' }) }];
   const none = bdKey === 'real' ? 'No real bets yet.' : 'No dry runs yet.';
+  table($('bystrategy'), cols('Strategy'), b.byStrategy ?? [], none);
   table($('bysport'), cols('Sport'), b.bySport, none);
   table($('bymarket'), cols('Market'), b.byMarket, none);
 }

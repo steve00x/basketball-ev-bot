@@ -99,10 +99,10 @@ function group(list, labelOf) {
   }).sort((a, b) => b.bets - a.bets || a.name.localeCompare(b.name));
 }
 
-/** Profit, ROI, EV and CLV per sport and per market, real bets and dry runs separately. */
+/** Profit, ROI, EV and CLV per sport, market and strategy, real bets and dry runs separately. */
 export function breakdown(bets) {
   const l = lists(bets);
-  const one = (list) => ({ bySport: group(list, sportLabel), byMarket: group(list, marketLabel), clv: clvSummary(list) });
+  const one = (list) => ({ bySport: group(list, sportLabel), byMarket: group(list, marketLabel), byStrategy: group(list, strategyOf), clv: clvSummary(list) });
   return { real: one(l.real), dryRun: one(l.dryRun) };
 }
 
@@ -197,6 +197,8 @@ export function taxCheck(bets) {
 export function strategyOf(x) {
   const kind = typeof x.model === 'string' ? x.model : x.model?.kind;
   const market = x.grade?.market ?? x.market ?? '';
+  // bets you typed and hedges are not a scan strategy (they never had a fair price): their own rows
+  if (x.manual) return x.hedgeOf ? (x.autoHedge ? 'hedge: automatic' : 'hedge: yours') : 'your typed bets';
   if (x.late || x.model?.late) return 'in-play: model 80+ (test)';
   if (kind === 'inplay-model') return 'in-play: own model';
   if (x.inPlay) return 'in-play: Pinnacle live';

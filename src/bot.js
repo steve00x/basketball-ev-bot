@@ -7,6 +7,7 @@ import { SPORTS, isRemovedSport, resolveSportKeys, sportGroup } from './sports.j
 import { OddsAPIError } from './oddsApi.js';
 import { dedupeKey, matchup, scanEvents, selection } from './scanner.js';
 import { recordClosing } from './insights.js';
+import { ARB_BOOKS, arbBoard, arbText, findArbs, newArbs } from './arbs.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const SAMPLE_EVENTS = path.join(ROOT, 'sample_data', 'nba_odds.json');
@@ -243,6 +244,13 @@ export async function runCycle({ events, s, store, notifier, betika = null, exec
   if (!live) for (const f of feeds ?? []) { try { await f.attach(events, now); } catch (e) { log.warn(`${f.name ?? 'feed'}: ${e.message}`); } }
   // extra sharp prices that depend on which markets Betika has (1st half / quarter)
   if (enrich && !live) { try { await enrich(events); } catch (e) { log.warn(`periods: ${e.message}`); } }
+  // arbitrage between your bookmakers (pre-match): dashboard + Telegram, never placed by the bot
+  if (!live && s.arbs !== false && events.some((e) => (e.bookmakers ?? []).filter((b) => ARB_BOOKS[b.key]).length >= 2)) {
+    const arbs = findArbs(events, s, now);
+    Object.assign(arbBoard, { at: now.toISOString(), list: arbs.slice(0, 20) });
+    if (arbs.length) log.info(`arbitrage: ${arbs.length} found, best +${(arbs[0].margin * 100).toFixed(1)}% (${arbs[0].home} vs ${arbs[0].away})`);
+    for (const a of newArbs(arbs).slice(0, 3)) { try { await notifier?.sendText?.(arbText(a)); } catch {} }
+  }
   const scanSettings = { ...s, targetBooks: bookPlan(s).scanTargets };
   const opps = scanEvents(events, scanSettings, now);
   if (decorate) opps.forEach(decorate);

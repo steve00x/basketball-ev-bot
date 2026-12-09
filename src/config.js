@@ -207,6 +207,11 @@ export const DEFAULTS = Object.freeze({
   sportradarKey: '',
   sportradarAccess: 'trial',   // 'trial' or 'production', as your key is
   sportradarMonthlyCalls: 900, // stop calling after this many in a calendar month (trial keys: about 1,000)
+  // Arbitrage between Betika, OdiBets and SportPesa (pre-match): shown and sent to Telegram, never placed by the bot
+  arbs: true,
+  arbStake: 1000,       // total stake the shown stakes are worked out for
+  arbMinMargin: 0.005,  // at least +0.5% guaranteed
+  arbMaxMargin: 0.1,    // above +10% it's almost always a misread or stale price: skipped
   fastScanSports: ['basketball'],
   betikaDailyStakeLimit: 2000,
   betikaMaxBetsPerDay: 10,
@@ -348,6 +353,10 @@ export function settingsFromEnv(dotenv = '.env', overrides = {}) {
     sportradarKey: str('SPORTRADAR_KEY', ''),
     sportradarAccess: str('SPORTRADAR_ACCESS', d.sportradarAccess).toLowerCase(),
     sportradarMonthlyCalls: num('SPORTRADAR_MONTHLY_CALLS', d.sportradarMonthlyCalls),
+    arbs: bool('ARBS', d.arbs),
+    arbStake: num('ARB_STAKE', d.arbStake),
+    arbMinMargin: num('ARB_MIN_MARGIN', d.arbMinMargin),
+    arbMaxMargin: num('ARB_MAX_MARGIN', d.arbMaxMargin),
     fastScanSports: list('FAST_SCAN_SPORTS', d.fastScanSports).map((x) => x.toLowerCase()),
     betikaDailyStakeLimit: num('BETIKA_DAILY_STAKE_LIMIT', d.betikaDailyStakeLimit),
     betikaMaxBetsPerDay: num('BETIKA_MAX_BETS_PER_DAY', d.betikaMaxBetsPerDay),
@@ -375,7 +384,7 @@ export function withoutSoccer(s) {
 
 export function validateSettings(s) {
   const fail = (m) => { throw new SettingsError(m); };
-  const finite = ['guardMinBets', 'guardMinClv', 'guardWindow', 'guardMinBetsInPlay', 'openersPollSeconds', 'openersWindowMinutes', 'soccerModelMinEv', 'soccerModelMaxEv', 'periodHoursBefore', 'periodRefreshMinutes', 'periodGamesPerScan', 'periodDailyCredits', 'liveModelMinEv', 'liveModelMaxMinute', 'liveModelQuietMinutes', 'liveModelMaxAnchorHours', 'steamMinMove', 'steamWindowMinutes', 'steamWatchMinutes', 'steamPollSeconds', 'steamMaxEvents', 'steamDailyCredits', 'liveMaxEv', 'liveScoreSettleSeconds', 'settleIntervalMinutes', 'livePollSeconds', 'liveIdleCheckSeconds', 'liveMinEv', 'liveMaxOddsAgeSeconds', 'liveMaxHoursSinceStart', 'oddsPapiWhenFewerThan', 'oddsPapiMinIntervalMinutes', 'oddsPapiRequestsPerScan', 'teamTotalsMinEv', 'teamTotalsMaxDistance', 'altTotalsMinEv', 'altTotalsMaxDistance', 'fastScanMinutes', 'fastPollSeconds', 'hedgeAlertSeconds', 'autoHedgeMinLoseChance', 'autoHedgeMinSave', 'autoHedgeMaxStakeX', 'sportradarMonthlyCalls', 'minEv', 'minDecimalOdds', 'maxDecimalOdds', 'maxHoursToStart', 'maxLineAgeSeconds', 'bankroll',
+  const finite = ['guardMinBets', 'guardMinClv', 'guardWindow', 'guardMinBetsInPlay', 'openersPollSeconds', 'openersWindowMinutes', 'soccerModelMinEv', 'soccerModelMaxEv', 'periodHoursBefore', 'periodRefreshMinutes', 'periodGamesPerScan', 'periodDailyCredits', 'liveModelMinEv', 'liveModelMaxMinute', 'liveModelQuietMinutes', 'liveModelMaxAnchorHours', 'steamMinMove', 'steamWindowMinutes', 'steamWatchMinutes', 'steamPollSeconds', 'steamMaxEvents', 'steamDailyCredits', 'liveMaxEv', 'liveScoreSettleSeconds', 'settleIntervalMinutes', 'livePollSeconds', 'liveIdleCheckSeconds', 'liveMinEv', 'liveMaxOddsAgeSeconds', 'liveMaxHoursSinceStart', 'oddsPapiWhenFewerThan', 'oddsPapiMinIntervalMinutes', 'oddsPapiRequestsPerScan', 'teamTotalsMinEv', 'teamTotalsMaxDistance', 'altTotalsMinEv', 'altTotalsMaxDistance', 'fastScanMinutes', 'fastPollSeconds', 'hedgeAlertSeconds', 'autoHedgeMinLoseChance', 'autoHedgeMinSave', 'autoHedgeMaxStakeX', 'sportradarMonthlyCalls', 'arbStake', 'arbMinMargin', 'arbMaxMargin', 'minEv', 'minDecimalOdds', 'maxDecimalOdds', 'maxHoursToStart', 'maxLineAgeSeconds', 'bankroll',
     'kellyFraction', 'maxStakePct', 'pollSeconds', 'betikaMinStake', 'betikaMaxStake', 'betikaFixedStake',
     'betikaDailyStakeLimit', 'betikaMaxBetsPerDay'];
   for (const k of finite) if (!Number.isFinite(s[k])) fail(`setting ${k} is not a number: ${s[k]}`);
