@@ -211,8 +211,8 @@ test('bets on both sides of one game (as the scan sometimes places) are hedged a
 });
 
 test('hedge alerts: a profit to lock or a total running against you is offered once with a one-tap button, placed only on the tap', async () => {
-  const losing = bet();
-  const winning = bet({ odds: 3.5, selection: 'San Antonio to win', betika: { sport: 'basketball', parentMatchId: '555', market: 'WINNER (INCL. OVERTIME)', label: '2' } });
+  const losing = bet({ manual: true }); // typed bets: never auto-hedged, only offered
+  const winning = bet({ manual: true, odds: 3.5, selection: 'San Antonio to win', betika: { sport: 'basketball', parentMatchId: '555', market: 'WINNER (INCL. OVERTIME)', label: '2' } });
   const t = setup({ bets: [losing, winning] });
   const offers = [], prepared = [];
   t.mb.onAlert = async (a) => offers.push(a);
@@ -266,4 +266,61 @@ test('hedge alerts: small locks and early-quarter pace are left alone; an unansw
   const late = await t.mb.confirm(again.confirm);
   assert.equal(late.status, 'already_hedged');
   assert.equal(t.placed.length, 1);
+});
+
+test('auto-hedge: the bot own live bet the market gives under 25% is hedged without asking, shown with original, hedge and profit after', async () => {
+  // Under 55.5 @ 1.84 for KES 40; now Under 4.20 / Over 1.20: about 22% to win
+  const own = bet();
+  const typed = bet({ manual: true, key: 'typed', odds: 3.5, betika: { sport: 'basketball', parentMatchId: '555', market: 'WINNER (INCL. OVERTIME)', label: '2' } });
+  const t = setup({ bets: [own, typed] });
+  const offers = [];
+  t.mb.onAlert = async (a) => offers.push(a);
+  await t.mb.watchHedges();
+  assert.deepEqual(t.placed.map((b) => `${b.market} ${b.label} ${b.stake}`), ['1ST QUARTER - TOTAL OVER 55.5 61']); // the bot's own bet only
+  const h = t.store.data.bets.find((b) => b.autoHedge);
+  assert.deepEqual(h.hedgeOf, [own.key]);
+  assert.equal(own.hedgedBy, h.key);
+  assert.equal(typed.hedgedBy, undefined);
+  assert.equal(offers.length, 1); // the typed bet is still offered for a tap
+  const note = t.notes.find((n) => n.startsWith('AUTO-HEDGE'));
+  assert.deepEqual(note.split('\n').slice(0, 3), ['AUTO-HEDGE PLACED: Memphis vs San Antonio', 'Original: Under 55.5 (1st quarter) - KES 40 @ 1.84',
+    `Hedge: 1st Quarter - Total OVER 55.5 - KES 61 @ ${h.odds}`]);
+  assert.match(note.split('\n')[3], /^After hedging: -KES \d+ if UNDER 55.5, -KES \d+ if OVER 55.5 \(without: \+KES 34 or -KES 40\)$/);
+  // the dashboard rows
+  const { hedgeRows } = await import('../src/hedge.js');
+  const [row] = hedgeRows(t.store.data.bets);
+  assert.equal(row.auto, true);
+  assert.deepEqual(row.original, [{ selection: 'Under 55.5 (1st quarter)', stake: 40, odds: 1.84 }]);
+  assert.equal(row.hedge.stake, 61);
+  // Under wins: 40 x 1.84 back, 101 staked; Over wins: the hedge pays (after the tax Betika takes on it)
+  const tax = h.grade.winningsTax;
+  assert.deepEqual(row.outcomes.map((o) => [o.name, Math.round(o.profit)]), [['UNDER 55.5', Math.round(40 * 1.84 - 101)], ['OVER 55.5', Math.round(61 * (1 + (1 - tax) * (h.odds - 1)) - 101)]]);
+  assert.equal(row.locked, Math.min(...row.outcomes.map((o) => o.profit)));
+  assert.ok(row.locked > -40); // better than losing the whole stake
+  assert.deepEqual(row.unhedged, { win: 33.60000000000001, lose: -40 });
+  // not twice
+  await t.mb.watchHedges();
+  assert.equal(t.placed.filter((b) => b.label === 'OVER 55.5').length, 1);
+});
+
+test('auto-hedge leaves alone: bets still in it, bets all but lost, unconfirmed bets, games not live, and anything while stopped', async () => {
+  const run = async (o, { book, live = [memphisLive], state } = {}) => {
+    const t = setup({ bets: [bet(o)] });
+    if (book) t.mb.feed.matchMarkets = async () => book;
+    t.mb.feed.liveMatches = async () => live;
+    if (state) t.mb.state = state;
+    await t.mb.watchHedges();
+    return t.placed.length;
+  };
+  const book = (under, over) => [btn('1ST QUARTER - TOTAL', 'OVER 55.5', over), btn('1ST QUARTER - TOTAL', 'UNDER 55.5', under)];
+  assert.equal(await run({}, { book: book(2.0, 1.8) }), 0);   // about 47% to win: still in it
+  assert.equal(await run({}, { book: book(15, 1.02) }), 0);   // all but lost: a hedge saves almost nothing
+  assert.equal(await run({ status: 'unknown', response: { async: true, message: 'being processed' } }), 0); // never confirmed
+  assert.equal(await run({}, { live: [] }), 0);                // not in play
+  assert.equal(await run({}, { state: { stopped: { at: 'x' } } }), 0); // "stop" pauses it
+  assert.equal(await run({}), 1);                              // the same bet otherwise: hedged
+  const off = setup({ bets: [bet()] });
+  off.mb.s = { ...off.mb.s, autoHedge: false };
+  await off.mb.watchHedges();
+  assert.equal(off.placed.length, 0);                          // AUTO_HEDGE=false
 });

@@ -6,6 +6,7 @@ import os from 'node:os';
 import { dedupeKey, matchup, selection } from './scanner.js';
 import { breakdown, clv, warnings } from './insights.js';
 import { profitCurve, resultsSummary } from './settle.js';
+import { hedgeRows } from './hedge.js';
 
 /** Live status the scan loop updates; the dashboard reads it. */
 export const botState = {
@@ -39,6 +40,9 @@ export function dashboardData(store, s, state = botState, now = new Date()) {
     credits: state.credits,
     oddsPapi: state.oddsPapi,
     stopped: state.stopped ?? null,
+    // hedges (automatic and yours): original, hedge, and what each way the game can go now pays
+    hedges: hedgeRows(bets, s.winningsTax?.betika ?? 0),
+    autoHedge: s.autoHedge ? { minLoseChance: s.autoHedgeMinLoseChance, minSave: s.autoHedgeMinSave } : null,
     today: {
       placed: placedToday.length,
       staked: placedToday.reduce((t, b) => t + (b.stake ?? 0), 0),
@@ -224,6 +228,8 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
 .chat-form button{padding:8px 14px;background:var(--acc);color:#fff;border-color:var(--acc);font-weight:600}
 .bet-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.bet-actions button{font:inherit;padding:7px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
 .bet-actions button.go{background:var(--ok);border-color:var(--ok);color:#fff;font-weight:600}.bet-actions button:disabled{opacity:.6;cursor:default}
+.hedges{display:grid;gap:10px;margin-top:8px}.hrow{border:1px solid var(--line);border-radius:10px;padding:10px 12px}.hrow .top{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:baseline;justify-content:space-between}.hrow .game{font-weight:600}.hrow .tag{font-size:11px;font-weight:700;padding:1px 8px;border-radius:999px;background:var(--accbg);color:var(--acc)}.hrow .tag.auto{background:var(--warnbg);color:var(--warn)}
+.hgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-top:8px}.hgrid>div{background:var(--bg);border-radius:8px;padding:8px 10px}.hgrid .k{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)}.hgrid .v{font-weight:600;font-variant-numeric:tabular-nums}.hgrid .s{font-size:12px;color:var(--mut)}
 .hedge-alert{border:2px solid var(--warn);background:var(--warnbg);border-radius:12px;padding:12px 14px;margin-bottom:12px}.hedge-alert .tt{font-weight:700;font-size:15px}.hedge-alert p{margin:4px 0;white-space:pre-wrap}.hedge-alert .muted{font-size:12px}
 .bet-result{margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.chips button{font-size:12px;padding:4px 10px;border-radius:999px;color:var(--acc)}
@@ -261,6 +267,7 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
   <div class="note">CLV (closing line value): your odds against Pinnacle's last fair price before the start. Above 0 means you beat the close, the clearest early sign of a real edge. Profit needs hundreds of bets to settle down; CLV is meaningful after about 50.</div>
 </section>
 <section class="card"><h2>Current +EV opportunities</h2><div class="scroll"><table id="opps"></table></div><div class="muted" id="closest"></div></section>
+<section class="card"><h2>Hedges</h2><div class="muted" id="hedgenote"></div><div class="hedges" id="hedges"></div></section>
 <section class="card"><h2>Recent bets</h2><div class="scroll"><table id="bets"></table></div></section>
 </main>
 <script>
@@ -405,6 +412,7 @@ async function refresh() {
   bdData = d.breakdown ?? null; drawBreakdown();
   const nextCurve = d.curve ?? { real: [], dryRun: [] };
   if (JSON.stringify(nextCurve) !== JSON.stringify(curveData)) { curveData = nextCurve; if (focusIdx == null) { drawChart(); drawCurveTable(); } }
+  drawHedges(d);
   table($('bets'), [
     { h: 'Time', f: (b) => time(b.at) }, { h: 'Game', f: (b) => b.matchup }, { h: 'Pick', f: (b) => b.selection + (b.inPlay ? '  · LIVE' : '') },
     { h: 'Odds', num: 1, f: (b) => b.odds ? Number(b.odds).toFixed(2) : '' }, { h: 'Stake', num: 1, f: (b) => b.stake ?? '' },
@@ -415,6 +423,33 @@ async function refresh() {
     { h: 'Profit', num: 1, f: (b) => b.profit == null ? '' : ({ t: (b.profit > 0 ? '+' : '') + Math.round(b.profit), c: b.profit > 0 ? 'pos' : b.profit < 0 ? 'neg' : '' }) },
     { h: 'Ticket', f: (b) => b.ticket ?? '' }, { h: 'Note', f: (b) => ({ t: b.message ?? '', c: 'muted' }) }],
     d.bets ?? [], 'No bets yet.');
+}
+// ---------------------------------------------------------------- hedges
+const sgn = (x) => (x >= 0 ? '+' : '−') + kes(Math.abs(x));
+function drawHedges(d) {
+  const a = d.autoHedge;
+  $('hedgenote').textContent = a
+    ? 'Auto-hedge is on: the bot hedges its own live bets that the live prices give ' + Math.round((1 - a.minLoseChance) * 100) + '% or less to win, when that saves at least ' + Math.round(a.minSave * 100) + '% of the stake. Your typed bets are only hedged when you say so.'
+    : 'Auto-hedge is off (AUTO_HEDGE=false). Hedges you place yourself show here.';
+  const rows = d.hedges ?? [], box = $('hedges');
+  const key = JSON.stringify(rows);
+  if (box.dataset.key === key) return; // unchanged: leave it be
+  box.dataset.key = key;
+  box.replaceChildren(...(rows.length ? [] : [el('div', 'No hedges yet.', 'muted')]));
+  for (const h of rows) {
+    const r = el('div', null, 'hrow'), top = el('div', null, 'top');
+    const left = el('div'); left.append(el('span', h.matchup, 'game'), document.createTextNode('  '), el('span', h.auto ? 'AUTO' : 'YOU', 'tag' + (h.auto ? ' auto' : '')));
+    top.append(left, el('span', time(h.at) + (h.status === 'unknown' ? ' · not confirmed by Betika - check My Bets' : ''), 'muted'));
+    const g = el('div', null, 'hgrid');
+    const cell = (k, v, s, c) => { const x = el('div'); x.append(el('div', k, 'k'), el('div', v, 'v' + (c ? ' ' + c : ''))); if (s) x.append(el('div', s, 's')); return x; };
+    g.append(cell(h.original.length > 1 ? 'Original bets' : 'Original bet', h.original.map((o) => kes(o.stake) + ' @ ' + Number(o.odds).toFixed(2)).join(' + '), h.original.map((o) => o.selection).join('; ')));
+    g.append(cell('Hedge', kes(h.hedge.stake) + ' @ ' + Number(h.hedge.odds).toFixed(2), h.hedge.selection));
+    g.append(cell(h.locked >= 0 ? 'Profit after hedging' : 'Loss after hedging', sgn(h.locked) + (h.locked >= 0 ? ' locked' : ' at worst'),
+      h.outcomes.map((o) => sgn(o.profit) + ' if ' + o.name).join(' · '), h.locked >= 0 ? 'pos' : 'neg'));
+    if (h.unhedged) g.append(cell('Without the hedge', sgn(h.unhedged.win) + ' or ' + sgn(h.unhedged.lose), 'if it won / lost'));
+    if (h.actual != null) g.append(cell('Settled', sgn(h.actual), 'Betika result', h.actual >= 0 ? 'pos' : 'neg'));
+    r.append(top, g); box.append(r);
+  }
 }
 // ---------------------------------------------------------------- CLV + breakdown
 function clvTile(bd) {

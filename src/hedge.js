@@ -172,9 +172,60 @@ export function planHedge(b, rec, book, { tax = 0, minStake = 1 } = {}) {
     if (!e) continue;
     const odds = b.odds ?? b.expectedOdds;
     const size = hedgeSize({ stake: b.stake, odds, hedgeOdds: e.price, tax: b.grade?.winningsTax ?? tax, minStake });
-    return { bet: b, rec, pick, hedge: { market: e.name, label: e.label, odds: e.price }, size, kind: size.locked > 0 ? 'lock' : 'cut', pace: paceNote(rec, pick.market, pick.label), against: paceAgainst(rec, pick.market, pick.label) };
+    const own = book.find((x) => U(x.name) === U(pick.market) && U(x.label) === U(pick.label))?.price ?? null; // the bet's own price now
+    return { bet: b, rec, pick, own, hedge: { market: e.name, label: e.label, odds: e.price }, size, kind: size.locked > 0 ? 'lock' : 'cut', pace: paceNote(rec, pick.market, pick.label), against: paceAgainst(rec, pick.market, pick.label) };
   }
   const lines = book.filter((x) => U(x.name) === opp[0].market).map((x) => x.label);
   return { bet: b, rec, reason: lines.length ? `Betika has no "${opp[0].label}" right now (it has ${[...new Set(lines)].slice(0, 6).join(', ')})`
     : `Betika isn't offering ${opp[0].market.toLowerCase()} on this game right now` };
+}
+
+/**
+ * How likely the bet is to lose, from Betika's live prices: the hedge side's share of the two
+ * (margin taken out). Without the bet's own price, the hedge price alone. Null if unknown.
+ */
+export function loseChance(plan) {
+  const h = plan.hedge?.odds;
+  if (!(h > 1)) return null;
+  return plan.own > 1 ? (1 / h) / (1 / h + 1 / plan.own) : Math.min(1, 1 / h);
+}
+
+const sideName = (l, home, away) => ({ 1: home, 2: away, X: 'draw', '1/X': `${home} or draw`, 'X/2': `draw or ${away}`, '1/2': `${home} or ${away}` }[l] ?? l);
+
+/** "Winner 1" -> "Winner 1 (Sinner, Jannik)": the side named when the button is just 1 / X / 2 / 1/X ... */
+const withSide = (sel, l, home, away) => { const n = l && sideName(l, home, away); return n && n !== l ? `${sel} (${n})` : sel; };
+
+/**
+ * Every hedge in the bet log, for the dashboard: the original bet(s) and the hedge (stake @ odds),
+ * what you end up with for each way the game can go, and the worst of those (locked).
+ */
+export function hedgeRows(bets, tax = 0) {
+  const byKey = new Map(bets.map((b) => [b.key, b]));
+  const rows = [];
+  for (const h of bets) {
+    if (!h.hedgeOf?.length || !h.live || !['placed', 'unknown'].includes(h.status)) continue;
+    const orig = h.hedgeOf.map((k) => byKey.get(k)).filter(Boolean);
+    if (!orig.length) continue;
+    const home = h.grade?.homeTeam ?? '', away = h.grade?.awayTeam ?? '';
+    const odds = (b) => b.odds ?? b.expectedOdds;
+    const pay = (b) => b.stake * afterTax(odds(b), b.grade?.winningsTax ?? tax);
+    const all = [...orig, h];
+    const staked = all.reduce((t, b) => t + b.stake, 0);
+    // the ways it can go: each distinct button among the bets (an old bet without one: "your bet" / "the hedge")
+    const labelOf = (b) => U(b.betika?.label ?? '') || null;
+    const labels = all.every(labelOf) && new Set(all.map(labelOf)).size === 2 ? [...new Set(all.map(labelOf))] : null;
+    const outcomes = labels
+      ? labels.map((l) => ({ name: sideName(l, home, away), profit: all.filter((b) => labelOf(b) === l).reduce((t, b) => t + pay(b), 0) - staked }))
+      : [{ name: 'your bet', profit: orig.reduce((t, b) => t + pay(b), 0) - staked }, { name: 'the hedge', profit: pay(h) - staked }];
+    const settled = all.every((b) => (b.betikaProfit ?? b.profit) != null);
+    rows.push({
+      at: h.at, matchup: h.matchup, auto: !!h.autoHedge, status: h.status,
+      original: orig.map((b) => ({ selection: b.selection, stake: b.stake, odds: odds(b) })),
+      hedge: { selection: withSide(String(h.selection ?? '').replace(/^Hedge: /, ''), labelOf(h), home, away), stake: h.stake, odds: odds(h) },
+      outcomes, locked: Math.min(...outcomes.map((o) => o.profit)),
+      unhedged: orig.length === 1 ? { win: pay(orig[0]) - orig[0].stake, lose: -orig[0].stake } : null,
+      actual: settled ? all.reduce((t, b) => t + (b.betikaProfit ?? b.profit), 0) : null,
+    });
+  }
+  return rows.reverse().slice(0, 30);
 }

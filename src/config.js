@@ -196,6 +196,12 @@ export const DEFAULTS = Object.freeze({
   // Faster scans shortly before games start (0 = off). Only leagues with games in the window are fetched.
   fastScanMinutes: 0,
   fastPollSeconds: 300,
+  // auto-hedge: a bet the bot placed itself, on a game in play, that the market now gives little chance is hedged
+  // without asking, when that saves a real part of the stake. Shown in Hedges on the dashboard and sent to Telegram.
+  autoHedge: true,
+  autoHedgeMinLoseChance: 0.75, // Betika's live prices give the bet at most a 25% chance
+  autoHedgeMinSave: 0.15,       // the hedge must save at least 15% of the stake (vs losing all of it)
+  autoHedgeMaxStakeX: 2,        // and its stake be at most 2x the original stake
   hedgeAlertSeconds: 30, // how often open bets on live games are checked for a hedge worth a tap (0 = off)
   fastScanSports: ['basketball'],
   betikaDailyStakeLimit: 2000,
@@ -331,6 +337,10 @@ export function settingsFromEnv(dotenv = '.env', overrides = {}) {
     fastScanMinutes: num('FAST_SCAN_MINUTES', d.fastScanMinutes),
     fastPollSeconds: num('FAST_POLL_SECONDS', d.fastPollSeconds),
     hedgeAlertSeconds: num('HEDGE_ALERT_SECONDS', d.hedgeAlertSeconds),
+    autoHedge: bool('AUTO_HEDGE', d.autoHedge),
+    autoHedgeMinLoseChance: num('AUTO_HEDGE_MIN_LOSE_CHANCE', d.autoHedgeMinLoseChance),
+    autoHedgeMinSave: num('AUTO_HEDGE_MIN_SAVE', d.autoHedgeMinSave),
+    autoHedgeMaxStakeX: num('AUTO_HEDGE_MAX_STAKE_X', d.autoHedgeMaxStakeX),
     fastScanSports: list('FAST_SCAN_SPORTS', d.fastScanSports).map((x) => x.toLowerCase()),
     betikaDailyStakeLimit: num('BETIKA_DAILY_STAKE_LIMIT', d.betikaDailyStakeLimit),
     betikaMaxBetsPerDay: num('BETIKA_MAX_BETS_PER_DAY', d.betikaMaxBetsPerDay),
@@ -358,7 +368,7 @@ export function withoutSoccer(s) {
 
 export function validateSettings(s) {
   const fail = (m) => { throw new SettingsError(m); };
-  const finite = ['guardMinBets', 'guardMinClv', 'guardWindow', 'guardMinBetsInPlay', 'openersPollSeconds', 'openersWindowMinutes', 'soccerModelMinEv', 'soccerModelMaxEv', 'periodHoursBefore', 'periodRefreshMinutes', 'periodGamesPerScan', 'periodDailyCredits', 'liveModelMinEv', 'liveModelMaxMinute', 'liveModelQuietMinutes', 'liveModelMaxAnchorHours', 'steamMinMove', 'steamWindowMinutes', 'steamWatchMinutes', 'steamPollSeconds', 'steamMaxEvents', 'steamDailyCredits', 'liveMaxEv', 'liveScoreSettleSeconds', 'settleIntervalMinutes', 'livePollSeconds', 'liveIdleCheckSeconds', 'liveMinEv', 'liveMaxOddsAgeSeconds', 'liveMaxHoursSinceStart', 'oddsPapiWhenFewerThan', 'oddsPapiMinIntervalMinutes', 'oddsPapiRequestsPerScan', 'teamTotalsMinEv', 'teamTotalsMaxDistance', 'altTotalsMinEv', 'altTotalsMaxDistance', 'fastScanMinutes', 'fastPollSeconds', 'hedgeAlertSeconds', 'minEv', 'minDecimalOdds', 'maxDecimalOdds', 'maxHoursToStart', 'maxLineAgeSeconds', 'bankroll',
+  const finite = ['guardMinBets', 'guardMinClv', 'guardWindow', 'guardMinBetsInPlay', 'openersPollSeconds', 'openersWindowMinutes', 'soccerModelMinEv', 'soccerModelMaxEv', 'periodHoursBefore', 'periodRefreshMinutes', 'periodGamesPerScan', 'periodDailyCredits', 'liveModelMinEv', 'liveModelMaxMinute', 'liveModelQuietMinutes', 'liveModelMaxAnchorHours', 'steamMinMove', 'steamWindowMinutes', 'steamWatchMinutes', 'steamPollSeconds', 'steamMaxEvents', 'steamDailyCredits', 'liveMaxEv', 'liveScoreSettleSeconds', 'settleIntervalMinutes', 'livePollSeconds', 'liveIdleCheckSeconds', 'liveMinEv', 'liveMaxOddsAgeSeconds', 'liveMaxHoursSinceStart', 'oddsPapiWhenFewerThan', 'oddsPapiMinIntervalMinutes', 'oddsPapiRequestsPerScan', 'teamTotalsMinEv', 'teamTotalsMaxDistance', 'altTotalsMinEv', 'altTotalsMaxDistance', 'fastScanMinutes', 'fastPollSeconds', 'hedgeAlertSeconds', 'autoHedgeMinLoseChance', 'autoHedgeMinSave', 'autoHedgeMaxStakeX', 'minEv', 'minDecimalOdds', 'maxDecimalOdds', 'maxHoursToStart', 'maxLineAgeSeconds', 'bankroll',
     'kellyFraction', 'maxStakePct', 'pollSeconds', 'betikaMinStake', 'betikaMaxStake', 'betikaFixedStake',
     'betikaDailyStakeLimit', 'betikaMaxBetsPerDay'];
   for (const k of finite) if (!Number.isFinite(s[k])) fail(`setting ${k} is not a number: ${s[k]}`);

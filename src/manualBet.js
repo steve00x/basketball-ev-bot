@@ -12,7 +12,7 @@
 import crypto from 'node:crypto';
 import { SPORTS } from './sports.js';
 import { teamSimilarity } from './teamMatch.js';
-import { gameOf, openBets, pickOfBet, planGroup, planHedge, processing, sportOf } from './hedge.js';
+import { gameOf, hedgeRows, loseChance, openBets, pickOfBet, planGroup, planHedge, processing, sportOf } from './hedge.js';
 import { botState } from './dashboard.js';
 
 const CONFIRM_MS = 2 * 60_000; // a preview's price is only good for a short while
@@ -484,12 +484,16 @@ export class ManualBets {
   async watchHedges() {
     if (!this.client || this.busy) return null;
     const now = this.clock();
-    const open = openBets(this.store.data.bets, now).filter((b) => ['basketball', 'tennis'].includes(sportOf(b)));
-    if (!open.length) return null;
-    const plans = await this.hedgePlans(open);
+    const all = openBets(this.store.data.bets, now);
+    const open = all.filter((b) => ['basketball', 'tennis'].includes(sportOf(b)));
+    // auto-hedge looks at the bets the bot placed itself (not your typed ones) that Betika confirmed, any sport; paused by "stop"
+    const mine = this.s.autoHedge && !this.state.stopped ? all.filter((b) => !b.manual && b.status === 'placed' && SPORTS[sportOf(b)]) : [];
+    if (!open.length && !mine.length) return null;
+    const plans = await this.hedgePlans([...new Set([...open, ...mine])]);
+    if (mine.length) await this.autoHedge(plans.filter((p) => p.hedge && !p.group && mine.includes(p.bet)));
     const staked = (p) => (p.bets ?? [p.bet]).reduce((t, b) => t + b.stake, 0);
     // worth a tap: a lock of at least KES 5 and 5% of the stake, or a basketball total running against you
-    const worth = plans.filter((p) => p.hedge && p.rec?.live && (p.kind === 'lock' ? p.size.locked >= Math.max(5, 0.05 * staked(p)) : p.against));
+    const worth = plans.filter((p) => p.hedge && p.rec?.live && (p.bets ?? [p.bet]).every((b) => open.includes(b) && !b.hedgedBy) && (p.kind === 'lock' ? p.size.locked >= Math.max(5, 0.05 * staked(p)) : p.against));
     this.alerted ??= new Map();
     const fresh = worth.filter((p) => {
       const last = this.alerted.get(posKey(p));
@@ -513,6 +517,33 @@ export class ManualBets {
     this.log.info?.(`hedge alert: ${r.title} - ${fresh.map((p) => `${p.rec.home} vs ${p.rec.away}`).join('; ')}`);
     await this.onAlert?.(this.alert)?.catch?.(() => {});
     return this.alert;
+  }
+
+  /**
+   * Auto-hedge: the bot's own bets on games in play that Betika's live prices now give little chance
+   * (AUTO_HEDGE_MIN_LOSE_CHANCE), hedged without asking when that saves at least AUTO_HEDGE_MIN_SAVE of the stake
+   * with a hedge stake of at most AUTO_HEDGE_MAX_STAKE_X times it. Same daily limits; each bet tried at most every 2 min.
+   */
+  async autoHedge(plans) {
+    const s = this.s, now = +this.clock();
+    this.autoTried ??= new Map();
+    for (const p of plans) {
+      const b = p.bet;
+      if (!p.rec?.live || b.hedgedBy) continue;
+      const lose = loseChance(p);
+      if (lose == null || lose < s.autoHedgeMinLoseChance) continue;
+      if (p.size.locked + b.stake < s.autoHedgeMinSave * b.stake) continue; // saves too little: the bet is all but lost
+      if (p.size.stake > s.autoHedgeMaxStakeX * b.stake) continue;
+      if (now - (this.autoTried.get(b.key) ?? 0) < 2 * 60_000) continue;
+      this.autoTried.set(b.key, now);
+      const why = this.check(p.size.stake);
+      if (why) { this.log.info?.(`auto-hedge: ${b.selection} (${b.matchup}) not hedged - ${why}`); continue; }
+      this.log.info?.(`auto-hedge: ${b.selection} (${b.matchup}) has about ${Math.round((1 - lose) * 100)}% to win - hedging ${p.hedge.label} @ ${p.hedge.odds}, KES ${p.size.stake}`);
+      const item = { rec: p.rec, stake: p.size.stake, hedgeOf: [b.key], auto: true,
+        pick: { market: p.hedge.market, label: p.hedge.label, odds: p.hedge.odds, text: `Hedge: ${titleCase(p.hedge.market)} ${p.hedge.label}`, gradeMarket: 'hedge' } };
+      this.busy = true; // a tap on the same bet waits ("busy") instead of hedging it twice
+      try { await this.placeOne(item, !!s.betikaLive); } finally { this.busy = false; }
+    }
   }
 
   /** The hedge alert still waiting for a tap (for the dashboard), or null. */
@@ -550,7 +581,7 @@ export class ManualBets {
   }
 
   /** Place one bet and record it. Returns Betika's result. */
-  async placeOne({ rec, pick, stake, hedgeOf = null }, live) {
+  async placeOne({ rec, pick, stake, hedgeOf = null, auto = false }, live) {
     // never hedge the same bet twice (an alert and a typed hedge, or two alerts)
     if (hedgeOf && this.store.data.bets.some((b) => hedgeOf.includes(b.key) && b.hedgedBy)) return { status: 'already_hedged' };
     const bet = {
@@ -576,7 +607,7 @@ export class ManualBets {
     }
     this.store.recordBet({
       key, at: nowIso, matchup: game, selection: pick.text, stake, minOdds: bet.minOdds, expectedOdds: pick.odds, live, manual: true,
-      ...(hedgeOf ? { hedgeOf } : {}), ...(rec.live ? { inPlay: true } : {}), placeMs: Date.now() - t0,
+      ...(hedgeOf ? { hedgeOf } : {}), ...(auto ? { autoHedge: true } : {}), ...(rec.live ? { inPlay: true } : {}), placeMs: Date.now() - t0,
       betika: { sport: rec.sport, parentMatchId: rec.parentMatchId, market: pick.market, label: pick.label }, ...result,
       // no Odds API event: Betika's own record (My Bets) settles it
       grade: { sport: `${rec.sport}_manual`, eventId: null, commenceTime: rec.start ? new Date(rec.start).toISOString() : null,
@@ -584,9 +615,20 @@ export class ManualBets {
         winningsTax: this.s.winningsTax?.betika ?? 0 },
     });
     const ticket = result.betId ? ` ticket ${result.betId}` : '';
-    const msg = `Betika ${String(result.status).toUpperCase()}${ticket} (your command): ${pick.text} (${game}) stake KES ${stake} @ ${result.odds ?? pick.odds}`
+    const msg = `Betika ${String(result.status).toUpperCase()}${ticket} (${auto ? 'auto-hedge' : 'your command'}): ${pick.text} (${game}) stake KES ${stake} @ ${result.odds ?? pick.odds}`
       + `${result.message && result.status !== 'placed' ? ` - ${result.message}` : ''}`;
     this.log.info?.(msg);
+    if (auto && ['placed', 'unknown'].includes(result.status)) {
+      // the whole picture for Telegram: original, hedge, and where it now ends up
+      const row = hedgeRows(this.store.data.bets, this.s.winningsTax?.betika ?? 0).find((r) => r.at === nowIso && r.matchup === game);
+      if (row) {
+        const o = row.original[0];
+        await this.notify([`AUTO-HEDGE ${String(result.status).toUpperCase()}: ${game}`, `Original: ${o.selection} - KES ${o.stake} @ ${o.odds}`,
+          `Hedge: ${row.hedge.selection} - KES ${row.hedge.stake} @ ${row.hedge.odds}`,
+          `After hedging: ${row.outcomes.map((x) => `${signed(x.profit)} if ${x.name}`).join(', ')} (without: ${signed(row.unhedged.win)} or ${signed(row.unhedged.lose)})`].join('\n')).catch(() => {});
+        return result;
+      }
+    }
     if (['placed', 'unknown', 'rejected', 'error', 'not_logged_in', 'insufficient_balance'].includes(result.status)) await this.notify(msg).catch(() => {});
     return result;
   }
