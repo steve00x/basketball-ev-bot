@@ -219,7 +219,7 @@ export function hedgeRows(bets, tax = 0) {
       : [{ name: 'your bet', profit: orig.reduce((t, b) => t + pay(b), 0) - staked }, { name: 'the hedge', profit: pay(h) - staked }];
     const settled = all.every((b) => (b.betikaProfit ?? b.profit) != null);
     rows.push({
-      at: h.at, matchup: h.matchup, auto: !!h.autoHedge, status: h.status,
+      at: h.at, matchup: h.matchup, auto: !!h.autoHedge, lock: !!h.autoLock, status: h.status,
       original: orig.map((b) => ({ selection: b.selection, stake: b.stake, odds: odds(b) })),
       hedge: { selection: withSide(String(h.selection ?? '').replace(/^Hedge: /, ''), labelOf(h), home, away), stake: h.stake, odds: odds(h) },
       outcomes, locked: Math.min(...outcomes.map((o) => o.profit)),

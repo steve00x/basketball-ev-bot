@@ -545,7 +545,7 @@ function drawHedges(d) {
   box.replaceChildren(...(rows.length ? [] : [el('div', 'No hedges yet.', 'muted')]));
   for (const h of rows) {
     const r = el('div', null, 'hrow'), top = el('div', null, 'top');
-    const left = el('div'); left.append(el('span', h.matchup, 'game'), document.createTextNode('  '), el('span', h.auto ? 'AUTO' : 'YOU', 'tag' + (h.auto ? ' auto' : '')));
+    const left = el('div'); left.append(el('span', h.matchup, 'game'), document.createTextNode('  '), el('span', h.auto ? (h.lock ? 'AUTO - PROFIT LOCKED' : 'AUTO - LOSS CUT') : 'YOU', 'tag' + (h.auto ? ' auto' : '')));
     top.append(left, el('span', time(h.at) + (h.status === 'unknown' ? ' · not confirmed by Betika - check My Bets' : ''), 'muted'));
     const g = el('div', null, 'hgrid');
     const cell = (k, v, s, c) => { const x = el('div'); x.append(el('div', k, 'k'), el('div', v, 'v' + (c ? ' ' + c : ''))); if (s) x.append(el('div', s, 's')); return x; };

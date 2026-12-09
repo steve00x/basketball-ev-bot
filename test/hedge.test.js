@@ -252,6 +252,7 @@ test('hedge alerts: small locks and early-quarter pace are left alone; an unansw
   const winning = bet({ odds: 3.5, betika: { sport: 'basketball', parentMatchId: '555', market: 'WINNER (INCL. OVERTIME)', label: '2' } });
   const t = setup({ bets: [winning] });
   t.mb.clock = () => new Date(now);
+  t.mb.s = { ...t.mb.s, autoLock: false }; // the tap alert itself (a bot bet would be locked automatically)
   const first = await t.mb.watchHedges();
   assert.match(first.title, /^Hedge now: lock \+KES \d+$/);
   now += 3 * 60_000; // the 2-minute button has lapsed
@@ -336,4 +337,32 @@ test('auto-hedge leaves alone: bets still in it, bets all but lost, unconfirmed 
   off.mb.s = { ...off.mb.s, autoHedge: false };
   await off.mb.watchHedges();
   assert.equal(off.placed.length, 0);                          // AUTO_HEDGE=false
+});
+
+test('auto lock-in: the bot own live bet going well is hedged when that guarantees a profit either way; not below the minimum or when off', async () => {
+  // San Antonio @ 3.50 for KES 40, now 2.40 (Memphis 1.60): KES 88 on Memphis locks about +12 either way
+  const winning = () => bet({ odds: 3.5, selection: 'San Antonio to win', betika: { sport: 'basketball', parentMatchId: '555', market: 'WINNER (INCL. OVERTIME)', label: '2' } });
+  const t = setup({ bets: [winning()] });
+  await t.mb.watchHedges();
+  assert.deepEqual(t.placed.map((b) => `${b.market} ${b.label} ${b.stake}`), ['WINNER (INCL. OVERTIME) 1 88']);
+  const h = t.store.data.bets.find((b) => b.autoHedge);
+  assert.equal(h.autoLock, true);
+  const note = t.notes.find((n) => n.startsWith('AUTO-HEDGE'));
+  assert.match(note, /^AUTO-HEDGE \(PROFIT LOCKED\) PLACED: Memphis vs San Antonio/);
+  assert.match(note, /After hedging: \+KES \d+ if San Antonio, \+KES \d+ if Memphis/);
+  // a lock under the minimum (10% of the stake): left to run, offered for a tap instead
+  const small = setup({ bets: [winning()] });
+  small.mb.s = { ...small.mb.s, autoLockMinProfit: 0.5 };
+  await small.mb.watchHedges();
+  assert.equal(small.placed.length, 0);
+  // AUTO_LOCK=false
+  const off = setup({ bets: [winning()] });
+  off.mb.s = { ...off.mb.s, autoLock: false };
+  await off.mb.watchHedges();
+  assert.equal(off.placed.length, 0);
+  // hedge stake over AUTO_LOCK_MAX_STAKE_X
+  const big = setup({ bets: [winning()] });
+  big.mb.s = { ...big.mb.s, autoLockMaxStakeX: 2 };
+  await big.mb.watchHedges();
+  assert.equal(big.placed.length, 0);
 });

@@ -202,6 +202,9 @@ export const DEFAULTS = Object.freeze({
   autoHedgeMinLoseChance: 0.75, // Betika's live prices give the bet at most a 25% chance
   autoHedgeMinSave: 0.15,       // the hedge must save at least 15% of the stake (vs losing all of it)
   autoHedgeMaxStakeX: 2,        // and its stake be at most 2x the original stake
+  autoLock: true,               // also lock in a profit: a bet going well is hedged when that guarantees a profit either way
+  autoLockMinProfit: 0.1,       // ...of at least 10% of the stake (and KES 5)
+  autoLockMaxStakeX: 3,         // ...with a hedge stake of at most 3x the original
   hedgeAlertSeconds: 30, // how often open bets on live games are checked for a hedge worth a tap (0 = off)
   // Sportradar NBA API (your key): a second live score checked before an NBA hedge. Only called then, cached, capped per month.
   sportradarKey: '',
@@ -350,6 +353,9 @@ export function settingsFromEnv(dotenv = '.env', overrides = {}) {
     autoHedgeMinLoseChance: num('AUTO_HEDGE_MIN_LOSE_CHANCE', d.autoHedgeMinLoseChance),
     autoHedgeMinSave: num('AUTO_HEDGE_MIN_SAVE', d.autoHedgeMinSave),
     autoHedgeMaxStakeX: num('AUTO_HEDGE_MAX_STAKE_X', d.autoHedgeMaxStakeX),
+    autoLock: bool('AUTO_LOCK', d.autoLock),
+    autoLockMinProfit: num('AUTO_LOCK_MIN_PROFIT', d.autoLockMinProfit),
+    autoLockMaxStakeX: num('AUTO_LOCK_MAX_STAKE_X', d.autoLockMaxStakeX),
     sportradarKey: str('SPORTRADAR_KEY', ''),
     sportradarAccess: str('SPORTRADAR_ACCESS', d.sportradarAccess).toLowerCase(),
     sportradarMonthlyCalls: num('SPORTRADAR_MONTHLY_CALLS', d.sportradarMonthlyCalls),
@@ -384,7 +390,7 @@ export function withoutSoccer(s) {
 
 export function validateSettings(s) {
   const fail = (m) => { throw new SettingsError(m); };
-  const finite = ['guardMinBets', 'guardMinClv', 'guardWindow', 'guardMinBetsInPlay', 'openersPollSeconds', 'openersWindowMinutes', 'soccerModelMinEv', 'soccerModelMaxEv', 'periodHoursBefore', 'periodRefreshMinutes', 'periodGamesPerScan', 'periodDailyCredits', 'liveModelMinEv', 'liveModelMaxMinute', 'liveModelQuietMinutes', 'liveModelMaxAnchorHours', 'steamMinMove', 'steamWindowMinutes', 'steamWatchMinutes', 'steamPollSeconds', 'steamMaxEvents', 'steamDailyCredits', 'liveMaxEv', 'liveScoreSettleSeconds', 'settleIntervalMinutes', 'livePollSeconds', 'liveIdleCheckSeconds', 'liveMinEv', 'liveMaxOddsAgeSeconds', 'liveMaxHoursSinceStart', 'oddsPapiWhenFewerThan', 'oddsPapiMinIntervalMinutes', 'oddsPapiRequestsPerScan', 'teamTotalsMinEv', 'teamTotalsMaxDistance', 'altTotalsMinEv', 'altTotalsMaxDistance', 'fastScanMinutes', 'fastPollSeconds', 'hedgeAlertSeconds', 'autoHedgeMinLoseChance', 'autoHedgeMinSave', 'autoHedgeMaxStakeX', 'sportradarMonthlyCalls', 'arbStake', 'arbMinMargin', 'arbMaxMargin', 'minEv', 'minDecimalOdds', 'maxDecimalOdds', 'maxHoursToStart', 'maxLineAgeSeconds', 'bankroll',
+  const finite = ['guardMinBets', 'guardMinClv', 'guardWindow', 'guardMinBetsInPlay', 'openersPollSeconds', 'openersWindowMinutes', 'soccerModelMinEv', 'soccerModelMaxEv', 'periodHoursBefore', 'periodRefreshMinutes', 'periodGamesPerScan', 'periodDailyCredits', 'liveModelMinEv', 'liveModelMaxMinute', 'liveModelQuietMinutes', 'liveModelMaxAnchorHours', 'steamMinMove', 'steamWindowMinutes', 'steamWatchMinutes', 'steamPollSeconds', 'steamMaxEvents', 'steamDailyCredits', 'liveMaxEv', 'liveScoreSettleSeconds', 'settleIntervalMinutes', 'livePollSeconds', 'liveIdleCheckSeconds', 'liveMinEv', 'liveMaxOddsAgeSeconds', 'liveMaxHoursSinceStart', 'oddsPapiWhenFewerThan', 'oddsPapiMinIntervalMinutes', 'oddsPapiRequestsPerScan', 'teamTotalsMinEv', 'teamTotalsMaxDistance', 'altTotalsMinEv', 'altTotalsMaxDistance', 'fastScanMinutes', 'fastPollSeconds', 'hedgeAlertSeconds', 'autoHedgeMinLoseChance', 'autoHedgeMinSave', 'autoHedgeMaxStakeX', 'autoLockMinProfit', 'autoLockMaxStakeX', 'sportradarMonthlyCalls', 'arbStake', 'arbMinMargin', 'arbMaxMargin', 'minEv', 'minDecimalOdds', 'maxDecimalOdds', 'maxHoursToStart', 'maxLineAgeSeconds', 'bankroll',
     'kellyFraction', 'maxStakePct', 'pollSeconds', 'betikaMinStake', 'betikaMaxStake', 'betikaFixedStake',
     'betikaDailyStakeLimit', 'betikaMaxBetsPerDay'];
   for (const k of finite) if (!Number.isFinite(s[k])) fail(`setting ${k} is not a number: ${s[k]}`);
