@@ -43,6 +43,7 @@ export function dashboardData(store, s, state = botState, now = new Date()) {
     // hedges (automatic and yours): original, hedge, and what each way the game can go now pays
     hedges: hedgeRows(bets, s.winningsTax?.betika ?? 0),
     autoHedge: s.autoHedge ? { minLoseChance: s.autoHedgeMinLoseChance, minSave: s.autoHedgeMinSave } : null,
+    sportradar: typeof state.sportradar === 'function' ? state.sportradar() : null,
     today: {
       placed: placedToday.length,
       staked: placedToday.reduce((t, b) => t + (b.stake ?? 0), 0),
@@ -431,6 +432,8 @@ function drawHedges(d) {
   $('hedgenote').textContent = a
     ? 'Auto-hedge is on: the bot hedges its own live bets that the live prices give ' + Math.round((1 - a.minLoseChance) * 100) + '% or less to win, when that saves at least ' + Math.round(a.minSave * 100) + '% of the stake. Your typed bets are only hedged when you say so.'
     : 'Auto-hedge is off (AUTO_HEDGE=false). Hedges you place yourself show here.';
+  const sr = d.sportradar;
+  if (sr) $('hedgenote').textContent += ' NBA hedges are checked against Sportradar first (' + sr.used + ' of ' + sr.limit + ' calls used this month).';
   const rows = d.hedges ?? [], box = $('hedges');
   const key = JSON.stringify(rows);
   if (box.dataset.key === key) return; // unchanged: leave it be

@@ -29,6 +29,7 @@ import { applyHistory, historyShape, matchHistory, statusWords } from '../src/be
 import { OddsPapi, OddsPapiError, mergeEvents, summarizeAccount } from '../src/oddsPapi.js';
 import { teamSimilarity } from '../src/teamMatch.js';
 import { ManualBets } from '../src/manualBet.js';
+import { Sportradar } from '../src/sportradar.js';
 
 const HELP = `Usage: ev-bot <command> [options]
 
@@ -239,7 +240,10 @@ async function scan() {
   let telegram = null;
   try {
     // bets you type ("bet on arsenal over 1.5 for 100"): main Betika account, shown first, placed when you confirm
-    const bets = new ManualBets({ s, store, client, feed: feed ?? new BetikaAPI(), log, notify: (t) => notifier.sendText(t) });
+    // Sportradar (optional): a second live score checked before NBA hedges
+    const radar = s.sportradarKey ? new Sportradar({ key: s.sportradarKey, access: s.sportradarAccess, monthly: s.sportradarMonthlyCalls, store, log }) : null;
+    if (radar) { botState.sportradar = () => radar.usage(); log.info(`sportradar: on (${s.sportradarAccess}) - NBA scores checked before hedges, at most ${s.sportradarMonthlyCalls} calls a month (${radar.usage().used} used)`); }
+    const bets = new ManualBets({ s, store, client, feed: feed ?? new BetikaAPI(), log, notify: (t) => notifier.sendText(t), radar });
     if (s.dashboard) startDashboard({ store, s, port: s.dashboardPort, log, bets, accounts: accounts.map(({ name, store: st, s: as }) => ({ name, store: st, s: as })) });
     if (s.telegramBotToken && (s.telegramChat || reportMinute(s.telegramReportTime) != null)) {
       telegram = new TelegramChat({ s, bets, accounts: accounts.map(({ name, store: st, s: as }) => ({ name, store: st, s: as })), state: botState, log }).start();

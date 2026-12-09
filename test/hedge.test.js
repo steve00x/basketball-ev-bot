@@ -303,6 +303,19 @@ test('auto-hedge: the bot own live bet the market gives under 25% is hedged with
   assert.equal(t.placed.filter((b) => b.label === 'OVER 55.5').length, 1);
 });
 
+test('auto-hedge on NBA: Sportradar second opinion - no hedge if it says the game is over, its score on the summary otherwise', async () => {
+  const over = setup({ bets: [bet()] });
+  over.mb.radar = { enabled: true, confirm: async () => ({ ok: false, note: 'Sportradar: 60-50, final', why: 'Sportradar says the game is over' }) };
+  await over.mb.watchHedges();
+  assert.equal(over.placed.length, 0);
+  const ok = setup({ bets: [bet()] });
+  ok.mb.radar = { enabled: true, confirm: async () => ({ ok: true, note: 'Sportradar: 30-22, Q1 02:30 left' }) };
+  await ok.mb.watchHedges();
+  assert.equal(ok.placed.length, 1);
+  assert.equal(ok.store.data.bets.find((b) => b.autoHedge).radar, 'Sportradar: 30-22, Q1 02:30 left');
+  assert.equal(ok.notes.find((n) => n.startsWith('AUTO-HEDGE')).split('\n').at(-1), 'Sportradar: 30-22, Q1 02:30 left');
+});
+
 test('auto-hedge leaves alone: bets still in it, bets all but lost, unconfirmed bets, games not live, and anything while stopped', async () => {
   const run = async (o, { book, live = [memphisLive], state } = {}) => {
     const t = setup({ bets: [bet(o)] });
