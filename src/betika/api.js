@@ -302,7 +302,7 @@ export function liveStats(m, sport) {
   const stats = sport === 'soccer'
     ? { corners: pair(m.home_corners, 'away_corners'), yellow: pair(m.home_yellow_card, 'away_yellow_card'), red: pair(m.home_red_card, 'away_red_card') }
     : null;
-  return { htScore: ht, periods, stats };
+  return { htScore: ht, periodScores: periods, stats }; // not "periods": that holds the 1st half / quarter markets
 }
 
 /** A match page's markets as flat buttons; closed markets/prices (live feed flags) and prices of 1 or less are dropped. */

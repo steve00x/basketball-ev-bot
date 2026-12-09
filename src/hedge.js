@@ -285,7 +285,7 @@ export function liveBoard(bets, recs, now = new Date(), tax = 0) {
       games.set(rec.parentMatchId, {
         id: rec.parentMatchId, sport: rec.sport, competition: rec.competition ?? '', home: rec.home, away: rec.away,
         clock: rec.clock ?? null, period: rec.period ?? null, score: rec.score ?? null, htScore: rec.htScore ?? null,
-        periods: rec.periods ?? [], stats: rec.stats ?? null, bets: [],
+        periods: rec.periodScores ?? [], stats: rec.stats ?? null, bets: [],
       });
     }
     const odds = b.odds ?? b.expectedOdds;

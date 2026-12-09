@@ -5,7 +5,7 @@ import { liveStats } from '../src/betika/api.js';
 
 const NOW = new Date('2026-12-09T20:00:00Z');
 const game = { sport: 'soccer', parentMatchId: '77', liveMatchId: '5', live: true, home: 'Arsenal', away: 'Real Madrid', competition: 'UEFA Champions League',
-  clock: '67:12', period: '2nd half', score: '1:0', htScore: '1:0', periods: [{ n: '1', score: '1:0' }, { n: '2', score: '0:0' }],
+  clock: '67:12', period: '2nd half', score: '1:0', htScore: '1:0', periodScores: [{ n: '1', score: '1:0' }, { n: '2', score: '0:0' }],
   stats: { corners: [5, 3], yellow: [1, 2], red: [0, 0] } };
 const bet = (market, label, o = {}) => ({ key: `k${market}${label}`, at: '2026-12-09T18:30:00Z', live: true, status: 'placed', stake: 100, odds: 2,
   matchup: 'Arsenal vs Real Madrid', selection: `${label} (${market})`, betika: { sport: 'soccer', parentMatchId: '77', market, label },
@@ -48,6 +48,17 @@ test('live bets: games in play with stats and every running bet on them (hedges 
 test('betika live feed: half-time and period scores; corners and cards for soccer only', () => {
   const m = { ht_score: '1:0', set_score: [{ set: '1', score: '1:0' }, { set: '2', score: '-:-' }], home_corners: 5, away_corners: '3',
     home_yellow_card: 1, away_yellow_card: 2, home_red_card: 0, away_red_card: 1 };
-  assert.deepEqual(liveStats(m, 'soccer'), { htScore: '1:0', periods: [{ n: '1', score: '1:0' }], stats: { corners: [5, 3], yellow: [1, 2], red: [0, 1] } });
-  assert.deepEqual(liveStats({ ht_score: '-:-', set_score: null }, 'basketball'), { htScore: null, periods: [], stats: null });
+  assert.deepEqual(liveStats(m, 'soccer'), { htScore: '1:0', periodScores: [{ n: '1', score: '1:0' }], stats: { corners: [5, 3], yellow: [1, 2], red: [0, 1] } });
+  assert.deepEqual(liveStats({ ht_score: '-:-', set_score: null }, 'basketball'), { htScore: null, periodScores: [], stats: null });
+});
+
+test('live score extras never replace the 1st half / quarter markets (attach must not crash)', async () => {
+  const { attachBetikaOdds } = await import('../src/betika/odds.js');
+  const start = new Date(Date.now() - 3600_000);
+  const rec = { sport: 'basketball', competition: 'NCAA', home: 'Weber State', away: 'Washington St', start, parentMatchId: '1',
+    winner: [1.8, 2.0], live: true, periods: { q1: { totals: [], teamTotals: { home: [], away: [] } } },
+    ...liveStats({ set_score: [{ set: 1, score: '20:18' }] }, 'basketball') };
+  const ev = { id: 'e', sport_key: 'basketball_ncaab', commence_time: start.toISOString(), home_team: 'Weber State Wildcats', away_team: 'Washington St Cougars', bookmakers: [] };
+  assert.equal(attachBetikaOdds([ev], [rec], new Date(), { live: true }).matched, 1);
+  assert.deepEqual(rec.periodScores, [{ n: '1', score: '20:18' }]);
 });
