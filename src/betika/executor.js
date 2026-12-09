@@ -109,6 +109,8 @@ export class BetikaExecutor {
       ...(opp.model?.kind ? { model: opp.model.kind } : {}), ...(opp.steam ? { steam: opp.steam.move } : {}),
       ...(opp.model?.kind === 'inplay-model' ? { modelState: { minute: opp.model.minute, score: opp.model.score } } : {}),
       placeMs: Date.now() - t0, ...(paused ? { strategyPaused: paused } : {}),
+      // the exact Betika button, so a hedge command can find the other side later
+      ...(this.book === 'betika' && bet.parentMatchId ? { betika: { sport: opp.betikaRef?.sport ?? null, parentMatchId: bet.parentMatchId, market: bet.market, label: bet.label } } : {}),
       ...(opp.model?.late ? { late: true } : {}), ...(opp.propKind ? { propKind: opp.propKind } : {}), ...(opp.opener ? { opener: true } : {}),
       ...(opp.inPlay ? { lineAge: opp.lineAgeSeconds, liveScore: opp.betikaRef?.score ?? null, liveClock: opp.betikaRef?.clock ?? null } : {}), ...result,
       // what settlement needs: the game and the exact pick

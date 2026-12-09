@@ -300,7 +300,7 @@ async function ask(q) {
 // a bet command's preview: Place bet / Cancel. Each preview can be placed once; the buttons go away after a click.
 function betButtons(r) {
   const row = el('div', null, 'bet-actions');
-  const go = el('button', (r.real ? 'Place bet - ' : 'Dry run - ') + kes(r.stake) + ' @ ' + r.odds, 'go'); go.type = 'button';
+  const go = el('button', r.button || ((r.real ? 'Place bet - ' : 'Dry run - ') + kes(r.stake) + ' @ ' + r.odds), 'go'); go.type = 'button';
   const no = el('button', 'Cancel'); no.type = 'button';
   no.onclick = () => { row.replaceChildren(el('p', 'Cancelled - nothing placed.', 'muted')); };
   go.onclick = async () => {
@@ -310,7 +310,7 @@ function betButtons(r) {
       const res = await fetch('/api/bet', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: r.confirm }) });
       out = await res.json();
     } catch { out = { title: 'Bot not reachable', lines: ['Check My Bets on Betika before trying again.'] }; }
-    const done = el('div', null, 'bet-result ' + (out.status === 'placed' ? 'pos' : out.status === 'dry_run' ? '' : 'neg'));
+    const done = el('div', null, 'bet-result ' + (out.status === 'placed' ? 'pos' : out.status === 'dry_run' || out.status === 'started' ? '' : 'neg'));
     done.append(el('div', out.title, 'tt'));
     for (const line of out.lines || []) done.append(el('p', line));
     row.replaceWith(done);
