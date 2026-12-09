@@ -128,6 +128,14 @@ export class TelegramChat {
     return true;
   }
 
+  /** A hedge alert: sent with YES / NO; YES places it (the alert replaces any bet preview still waiting). */
+  async offer(alert) {
+    if (!this.s.telegramChatId) return;
+    this.betToken = alert.confirm;
+    const mins = Math.round((new Date(alert.expires) - this.clock()) / 60_000);
+    await this.send(`${formatAnswer(alert)}\n\nReply YES within ${mins} min to place it, or NO to skip.`, ['YES', 'NO']);
+  }
+
   /** Send the nightly report once a day, at TELEGRAM_REPORT_TIME. */
   async maybeReport() {
     if (this.reportAt == null || !this.s.telegramChatId) return false;

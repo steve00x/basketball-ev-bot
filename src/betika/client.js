@@ -128,6 +128,35 @@ export class BetikaClient {
   readBalance(opts) { return this.exclusive(() => this._readBalance(opts)); }
   betHistory(opts) { return this.exclusive(() => this._betHistory(opts)); }
 
+  /**
+   * Open a match page ahead of a bet (a hedge alert is waiting for your tap), so placing it skips the
+   * page load. Used only if the bet comes within 90 s and nothing else has opened a page since.
+   */
+  prepare(where) {
+    return this.exclusive(async () => {
+      const url = this.matchUrl(where);
+      try {
+        await this.start();
+        await this.goto(url, `${this.sel.appReady} , ${this.sel.match.market}`);
+        this.prepared = { url, landed: this.page.url(), at: Date.now() };
+        return true;
+      } catch { return false; }
+    });
+  }
+
+  matchUrl({ parentMatchId, liveMatchId }) {
+    return liveMatchId ? this.sel.urls.liveMatch.replace('{liveMatchId}', liveMatchId)
+      : this.sel.urls.match.replace('{parentMatchId}', parentMatchId);
+  }
+
+  /** Is the match page opened by prepare() still showing, and fresh? */
+  async isPrepared(url) {
+    const p = this.prepared;
+    this.prepared = null; // used once
+    if (!p || p.url !== url || Date.now() - p.at > 90_000 || this.page?.url() !== p.landed) return false;
+    return !!(await this.page.$(this.sel.match.market).catch(() => null));
+  }
+
   async start() {
     if (this.page) return this.page;
     this.browser = await puppeteer.launch({
@@ -314,13 +343,16 @@ export class BetikaClient {
     const page = await this.start();
     const B = this.sel.betslip;
     // In-play bets go through Betika's live match page (/live/m/{live match id})
-    const matchUrl = liveMatchId ? this.sel.urls.liveMatch.replace('{liveMatchId}', liveMatchId)
-      : this.sel.urls.match.replace('{parentMatchId}', parentMatchId);
-    try {
-      await this.goto(matchUrl, `${this.sel.appReady} , ${this.sel.match.market}`);
-      await page.waitForSelector(this.sel.match.market, { timeout: 10000 });
-    } catch (e) {
-      return { status: 'match_unavailable', message: e.message.split('\n')[0] };
+    const matchUrl = this.matchUrl({ parentMatchId, liveMatchId });
+    if (await this.isPrepared(matchUrl)) {
+      this.log.info?.('betika: match page already open - placing straight away');
+    } else {
+      try {
+        await this.goto(matchUrl, `${this.sel.appReady} , ${this.sel.match.market}`);
+        await page.waitForSelector(this.sel.match.market, { timeout: 10000 });
+      } catch (e) {
+        return { status: 'match_unavailable', message: e.message.split('\n')[0] };
+      }
     }
     if (live && !(await this.isLoggedIn())) {
       // e.g. after a browser restart: log back in once, then reopen the match page

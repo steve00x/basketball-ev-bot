@@ -245,6 +245,17 @@ async function scan() {
       telegram = new TelegramChat({ s, bets, accounts: accounts.map(({ name, store: st, s: as }) => ({ name, store: st, s: as })), state: botState, log }).start();
       if (!s.telegramChatId) log.info('telegram: TELEGRAM_CHAT_ID is not set - send any message to your bot on Telegram and it will reply with your chat id');
     }
+    // hedge alerts: open basketball/tennis bets on live games, checked every HEDGE_ALERT_SECONDS; placed only when you tap
+    bets.onAlert = (a) => telegram?.offer(a);
+    if (client && s.hedgeAlertSeconds > 0) {
+      let watching = false;
+      setInterval(async () => {
+        if (watching || stopping) return;
+        watching = true;
+        try { await bets.watchHedges(); } catch (e) { log.warn(`hedge alerts: ${e.message}`); } finally { watching = false; }
+      }, s.hedgeAlertSeconds * 1000).unref();
+      log.info(`hedge alerts: on - open live bets checked every ${s.hedgeAlertSeconds}s`);
+    }
     Object.assign(botState.mode, { betikaLive: s.betikaLive, liveBetting: s.liveBetting, liveBetsLive: s.liveBetsLive,
       scanning: true, minEv: s.minEv, tax: s.winningsTax.betika, sports: s.sports });
     const track = (r, k) => {

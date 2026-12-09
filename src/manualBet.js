@@ -16,6 +16,7 @@ import { gameOf, openBets, pickOfBet, planGroup, planHedge, processing, sportOf 
 import { botState } from './dashboard.js';
 
 const CONFIRM_MS = 2 * 60_000; // a preview's price is only good for a short while
+const ALERT_AGAIN_MS = 5 * 60_000; // a hedge alert left unanswered is offered again after this, if still worth it
 // Betika's page can show a price a hair under its odds list (4.09 vs 4.10): accept up to 1% below the price you were shown
 const PRICE_SLACK = 0.01;
 const floorOf = (odds) => Math.floor(odds * (1 - PRICE_SLACK) * 100) / 100;
@@ -429,9 +430,28 @@ export class ManualBets {
     }
     const what = h.teams ? h.teams.join(' vs ') : h.sports.join(' and ');
     if (!open.length) return { title: 'Nothing to hedge', lines: [`You have no open real bets on ${what} (placed, not settled, not already hedged).`], suggest: [] };
-    // find each game (live first) and its current prices
+    const plans = await this.hedgePlans(open);
+    let use = plans.filter((p) => p.hedge);
+    const locks = use.filter((p) => p.kind === 'lock').sort((a, b) => b.size.locked - a.size.locked);
+    const cuts = use.filter((p) => p.kind === 'cut');
+    // "hedge 5 matches": profit locks only (a losing bet is hedged when you name its sport or game)
+    use = h.count ? locks.slice(0, h.count) : [...locks, ...cuts];
+    const skipped = plans.filter((p) => !p.hedge);
+    const lines = describeHedges(use);
+    if (h.count && cuts.length) lines.push(`${cuts.length} more bet${cuts.length > 1 ? 's are' : ' is'} behind and can only cut the loss: say "hedge ${h.sports.join(' and ')}" or "hedge <team>" to see ${cuts.length > 1 ? 'them' : 'it'}.`);
+    if (skipped.length) lines.push(`Can't hedge: ${skipped.slice(0, 5).map((p) => `${p.bet.selection} (${p.reason})`).join('; ')}.`);
+    if (!use.length) return { title: 'No hedge to place', lines: lines.length ? lines : ['Nothing can be hedged right now.'], suggest: [] };
+    return this.offerHedges(use, lines);
+  }
+
+  /**
+   * Hedge plans for open bets. Only what's needed is fetched: the live listings of their sports (and the
+   * upcoming ones only if a game isn't live), then every game's markets at once.
+   */
+  async hedgePlans(open) {
     const sports = [...new Set(open.map(sportOf).filter((x) => SPORTS[x]))];
-    const recs = (await Promise.all(sports.flatMap((sp) => [this.feed.liveMatches(sp).catch(() => []), this.feed.matches(sp).catch(() => [])]))).flat();
+    let recs = (await Promise.all(sports.map((sp) => this.feed.liveMatches(sp).catch(() => [])))).flat();
+    if (open.some((b) => !gameOf(b, recs))) recs = recs.concat((await Promise.all(sports.map((sp) => this.feed.matches(sp).catch(() => [])))).flat());
     const plans = [];
     const opts = { tax: this.s.winningsTax?.betika ?? 0, minStake: this.s.betikaMinStake ?? 1 };
     // bets on the same market of one game (the scan sometimes backs both teams) are one position, hedged once
@@ -444,42 +464,66 @@ export class ManualBets {
       if (!groups.has(k)) groups.set(k, { rec, bets: [] });
       groups.get(k).bets.push(b);
     }
-    const books = new Map();
+    const games = [...new Map([...groups.values()].map((g) => [g.rec.parentMatchId, g.rec])).values()];
+    const books = new Map(await Promise.all(games.map(async (rec) => [rec.parentMatchId, await this.feed.matchMarkets(rec).catch((e) => e)])));
     for (const { rec, bets: group } of groups.values()) {
-      let book = books.get(rec.parentMatchId);
-      if (!book) {
-        try { book = await this.feed.matchMarkets(rec); books.set(rec.parentMatchId, book); } catch (e) { plans.push(...group.map((b) => ({ bet: b, rec, reason: `couldn't load its markets (${e.message})` }))); continue; }
-      }
+      const book = books.get(rec.parentMatchId);
+      if (book instanceof Error) { plans.push(...group.map((b) => ({ bet: b, rec, reason: `couldn't load its markets (${book.message})` }))); continue; }
       const joint = group.length > 1 ? planGroup(group, rec, book, opts) : null;
       if (joint) plans.push(joint);
       else plans.push(...group.map((b) => planHedge(b, rec, book, opts)));
     }
-    let use = plans.filter((p) => p.hedge);
-    const locks = use.filter((p) => p.kind === 'lock').sort((a, b) => b.size.locked - a.size.locked);
-    const cuts = use.filter((p) => p.kind === 'cut');
-    // "hedge 5 matches": profit locks only (a losing bet is hedged when you name its sport or game)
-    use = h.count ? locks.slice(0, h.count) : [...locks, ...cuts];
-    const skipped = plans.filter((p) => !p.hedge);
-    const lines = [];
-    use.forEach((p, k) => {
-      const b = p.bet, r = p.rec, all = p.bets ?? [b];
-      lines.push(`${k + 1}. ${r.home} vs ${r.away} - ${whenOf(r)}`);
-      if (p.group) {
-        lines.push(`   Your bets: ${all.map((x) => `${pickOfBet(x, r).label} ${kes(x.stake)} @ ${x.odds ?? x.expectedOdds}`).join('; ')} on ${titleCase(p.pick.market)}`);
-        const side = (l) => (l === '1' ? r.home : l === '2' ? r.away : l);
-        lines.push(`   Now: ${Object.entries(p.before).map(([l, v]) => `${signed(v)} if ${side(l)}`).join(', ')}`);
-      } else lines.push(`   Your bet: ${titleCase(p.pick.market)} ${p.pick.label}, ${kes(b.stake)} @ ${b.odds ?? b.expectedOdds}`);
-      if (all.some(processing)) lines.push(`   (Betika said "being processed" and never confirmed ${all.length > 1 ? 'some of these bets' : 'this bet'} - check My Bets before hedging)`);
-      if (p.pace) lines.push(`   ${p.pace}`);
-      lines.push(`   Hedge: ${titleCase(p.hedge.market)} ${p.hedge.label} @ ${p.hedge.odds}, ${kes(p.size.stake)}`);
-      const without = p.group ? Object.values(p.before).map(signed).join(' or ') : `${signed(b.stake * (b.odds ?? b.expectedOdds) - b.stake)} or -${kes(b.stake)}`;
-      lines.push(p.kind === 'lock'
-        ? `   LOCK +${kes(p.size.locked)} whichever wins (without hedging: ${without})`
-        : `   CUT LOSS: ${signed(p.size.locked)} whichever wins (without hedging: ${without})`);
+    return plans;
+  }
+
+  /**
+   * Hedge alerts, checked about every minute while you have open basketball/tennis bets on games in play:
+   * a hedge that now locks a profit, or a total running against your line (cut the loss before it is lost).
+   * Shown on the dashboard and sent to Telegram with a one-tap button; never placed without that tap.
+   */
+  async watchHedges() {
+    if (!this.client || this.busy) return null;
+    const now = this.clock();
+    const open = openBets(this.store.data.bets, now).filter((b) => ['basketball', 'tennis'].includes(sportOf(b)));
+    if (!open.length) return null;
+    const plans = await this.hedgePlans(open);
+    const staked = (p) => (p.bets ?? [p.bet]).reduce((t, b) => t + b.stake, 0);
+    // worth a tap: a lock of at least KES 5 and 5% of the stake, or a basketball total running against you
+    const worth = plans.filter((p) => p.hedge && p.rec?.live && (p.kind === 'lock' ? p.size.locked >= Math.max(5, 0.05 * staked(p)) : p.against));
+    this.alerted ??= new Map();
+    const fresh = worth.filter((p) => {
+      const last = this.alerted.get(posKey(p));
+      return !last || +now - last.at >= ALERT_AGAIN_MS || p.size.locked >= last.locked + Math.max(10, Math.abs(last.locked) * 0.25);
     });
-    if (h.count && cuts.length) lines.push(`${cuts.length} more bet${cuts.length > 1 ? 's are' : ' is'} behind and can only cut the loss: say "hedge ${h.sports.join(' and ')}" or "hedge <team>" to see ${cuts.length > 1 ? 'them' : 'it'}.`);
-    if (skipped.length) lines.push(`Can't hedge: ${skipped.slice(0, 5).map((p) => `${p.bet.selection} (${p.reason})`).join('; ')}.`);
-    if (!use.length) return { title: 'No hedge to place', lines: lines.length ? lines : ['Nothing can be hedged right now.'], suggest: [] };
+    if (!fresh.length) return null;
+    // a newer alert replaces the last (and its button), so a bet is never on offer twice at once
+    if (this.alert) this.pending.delete(this.alert.confirm);
+    this.alert = null;
+    const locks = fresh.filter((p) => p.kind === 'lock');
+    const title = locks.length === fresh.length
+      ? `Hedge now: lock ${fresh.length > 1 ? `${fresh.length} profits` : `+${kes(fresh[0].size.locked)}`}`
+      : `Hedge now: ${locks.length ? `${locks.length} profit${locks.length > 1 ? 's' : ''} to lock, ` : ''}${fresh.length - locks.length > 1 ? `${fresh.length - locks.length} totals` : 'a total'} running against you`;
+    const r = this.offerHedges(fresh, describeHedges(fresh), { title });
+    if (!r.confirm) { this.log.info?.(`hedge alert not sent: ${r.lines.at(-1)}`); return null; }
+    for (const p of fresh) this.alerted.set(posKey(p), { at: +now, locked: p.size.locked });
+    this.alert = { ...r, at: now.toISOString(), expires: new Date(+now + CONFIRM_MS).toISOString() };
+    // open the first hedge's match page now, so the tap doesn't wait for Betika to load it
+    const g = fresh[0].rec;
+    this.client.prepare?.({ parentMatchId: g.parentMatchId, liveMatchId: g.liveMatchId })?.catch?.(() => {});
+    this.log.info?.(`hedge alert: ${r.title} - ${fresh.map((p) => `${p.rec.home} vs ${p.rec.away}`).join('; ')}`);
+    await this.onAlert?.(this.alert)?.catch?.(() => {});
+    return this.alert;
+  }
+
+  /** The hedge alert still waiting for a tap (for the dashboard), or null. */
+  currentAlert() {
+    this.cleanup();
+    if (this.alert && !this.pending.has(this.alert.confirm)) this.alert = null;
+    return this.alert;
+  }
+
+  /** Hedge plans -> a confirmable offer (title, lines, button, token), or why not (limits). */
+  offerHedges(use, lines, { title = null } = {}) {
     const total = use.reduce((t, p) => t + p.size.stake, 0);
     const why = this.check(total, use.length);
     if (why) return { title: 'Hedges not placed', lines: [...lines, why], suggest: [] };
@@ -488,12 +532,13 @@ export class ManualBets {
       rec: p.rec, stake: p.size.stake, hedgeOf: (p.bets ?? [p.bet]).map((b) => b.key),
       pick: { market: p.hedge.market, label: p.hedge.label, odds: p.hedge.odds, text: `Hedge: ${titleCase(p.hedge.market)} ${p.hedge.label}`, gradeMarket: 'hedge' },
     }));
-    const token = this.hold({ type: 'batch', live, items, text: 'hedge' });
+    // one hedge: placed at once and answered there; several: one after another in the background
+    const token = this.hold({ type: items.length === 1 ? 'one' : 'batch', live, items, text: 'hedge' });
     const net = use.reduce((t, p) => t + p.size.locked, 0);
     return {
-      title: `${live ? '' : 'Dry run - '}Place ${use.length} hedge${use.length > 1 ? 's' : ''}?`,
-      lines: [...lines, `Hedge stakes ${kes(total)} in all; together they settle at ${signed(net)} whichever way the games go.`,
-        live ? 'REAL bets on your Betika account, placed one at a time. Live prices move fast: a hedge whose price drops more than 1% is skipped, and the bet stays unhedged.'
+      title: title ?? `${live ? '' : 'Dry run - '}Place ${use.length} hedge${use.length > 1 ? 's' : ''}?`,
+      lines: [...lines, ...(use.length > 1 ? [`Hedge stakes ${kes(total)} in all; together they settle at ${signed(net)} whichever way the games go.`] : []),
+        live ? `REAL bet${use.length > 1 ? 's' : ''} on your Betika account. Live prices move fast: a hedge whose price drops more than 1% is not placed, and the bet stays unhedged.`
           : 'BETIKA_LIVE is off: slips are filled and checked, not placed.'],
       confirm: token, stake: total, odds: null, real: live, button: `${live ? 'Place' : 'Dry run'} ${use.length} hedge${use.length > 1 ? 's' : ''} - ${kes(total)}`, suggest: [],
     };
@@ -506,6 +551,8 @@ export class ManualBets {
 
   /** Place one bet and record it. Returns Betika's result. */
   async placeOne({ rec, pick, stake, hedgeOf = null }, live) {
+    // never hedge the same bet twice (an alert and a typed hedge, or two alerts)
+    if (hedgeOf && this.store.data.bets.some((b) => hedgeOf.includes(b.key) && b.hedgedBy)) return { status: 'already_hedged' };
     const bet = {
       parentMatchId: rec.parentMatchId, ...(rec.live ? { liveMatchId: rec.liveMatchId } : {}),
       market: pick.market, label: pick.label, minOdds: floorOf(pick.odds), minEffectiveOdds: 0, stake, live,
@@ -576,6 +623,7 @@ export class ManualBets {
     const p = this.pending.get(String(token ?? ''));
     if (!p) return { title: 'Nothing to place', lines: ['That bet has expired or was already sent. Type the command again.'], status: 'expired' };
     this.pending.delete(String(token));
+    if (this.alert?.confirm === String(token)) this.alert = null;
     if (p.type === 'control') {
       this.setStopped(p.action === 'stop');
       this.log.info?.(`auto-betting ${p.action === 'stop' ? 'stopped' : 'started'} by command`);
@@ -657,10 +705,11 @@ export function parseHedgeCommand(t) {
   return { teams: two ? [two[1].trim(), two[2].trim()] : [g] };
 }
 
-const TITLES = { placed: 'Bet placed', dry_run: 'Dry run done - not placed', unknown: 'Not sure it was placed', price_moved: 'Price moved - not placed' };
+const TITLES = { already_hedged: 'Already hedged - not placed', placed: 'Bet placed', dry_run: 'Dry run done - not placed', unknown: 'Not sure it was placed', price_moved: 'Price moved - not placed' };
 
 function explain(r, item) {
   switch (r.status) {
+    case 'already_hedged': return ['That bet was hedged a moment ago (another alert or command), so this one was not placed.'];
     case 'placed': return [`Stake ${kes(item.stake)} @ ${r.odds ?? item.pick.odds}${r.betId ? `, ticket ${r.betId}` : ''}.`, ...(r.balanceAfter != null ? [`Balance now ${kes(r.balanceAfter)}.`] : [])];
     case 'dry_run': return [`Everything checked at ${r.odds}; BETIKA_LIVE is off so it was not sent.`];
     case 'unknown': return ['Betika did not confirm it. Check My Bets on Betika before trying again.'];
@@ -672,3 +721,28 @@ function explain(r, item) {
     default: return [r.message ? String(r.message) : `Betika said: ${r.status}.`];
   }
 }
+
+/** The lines of a hedge offer: each game, your bet(s), where it stands, the hedge and what it locks. */
+function describeHedges(use) {
+  const lines = [];
+  use.forEach((p, k) => {
+    const b = p.bet, r = p.rec, all = p.bets ?? [b];
+    lines.push(`${k + 1}. ${r.home} vs ${r.away} - ${whenOf(r)}`);
+    if (p.group) {
+      lines.push(`   Your bets: ${all.map((x) => `${pickOfBet(x, r).label} ${kes(x.stake)} @ ${x.odds ?? x.expectedOdds}`).join('; ')} on ${titleCase(p.pick.market)}`);
+      const side = (l) => (l === '1' ? r.home : l === '2' ? r.away : l);
+      lines.push(`   Now: ${Object.entries(p.before).map(([l, v]) => `${signed(v)} if ${side(l)}`).join(', ')}`);
+    } else lines.push(`   Your bet: ${titleCase(p.pick.market)} ${p.pick.label}, ${kes(b.stake)} @ ${b.odds ?? b.expectedOdds}`);
+    if (all.some(processing)) lines.push(`   (Betika said "being processed" and never confirmed ${all.length > 1 ? 'some of these bets' : 'this bet'} - check My Bets before hedging)`);
+    if (p.pace) lines.push(`   ${p.pace}`);
+    lines.push(`   Hedge: ${titleCase(p.hedge.market)} ${p.hedge.label} @ ${p.hedge.odds}, ${kes(p.size.stake)}`);
+    const without = p.group ? Object.values(p.before).map(signed).join(' or ') : `${signed(b.stake * (b.odds ?? b.expectedOdds) - b.stake)} or -${kes(b.stake)}`;
+    lines.push(p.kind === 'lock'
+      ? `   LOCK +${kes(p.size.locked)} whichever wins (without hedging: ${without})`
+      : `   CUT LOSS: ${signed(p.size.locked)} whichever wins (without hedging: ${without})`);
+  });
+  return lines;
+}
+
+/** One position (a bet, or the bets of one market hedged together). */
+const posKey = (p) => (p.bets ?? [p.bet]).map((b) => b.key).sort().join('|');

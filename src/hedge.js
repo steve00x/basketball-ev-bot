@@ -92,6 +92,22 @@ const minutes = (clock) => { const m = /^(\d+):(\d+)$/.exec(String(clock ?? ''))
  * e.g. "52 pts after 9.5 of 12 min - on pace for 66, line 55.5". Null when it can't be worked out.
  */
 export function paceNote(rec, market, label) {
+  const p = paceOf(rec, market, label);
+  return p && `${p.team ? `${p.team} has ` : ''}${p.pts} pts after ${p.played.toFixed(1)} of ${p.end} min - on pace for ${p.pace}, line ${p.line}`;
+}
+
+/**
+ * Is a basketball total running against your bet? An Under on pace to go over its line, or an Over
+ * on pace to stay under, with at least 60% of that quarter / half / game played. Too early, the pace is noise.
+ */
+export function paceAgainst(rec, market, label) {
+  const p = paceOf(rec, market, label);
+  if (!p || p.played < 0.6 * p.end) return false;
+  return p.side === 'UNDER' ? p.pace > p.line : p.pace < p.line;
+}
+
+/** The numbers behind paceNote: { side, line, pts, played, end, pace, team }, or null. */
+export function paceOf(rec, market, label) {
   if (rec.sport !== 'basketball' || !rec.live) return null;
   const ou = /^(OVER|UNDER) (\d+(?:\.\d+)?)$/.exec(U(label));
   const sc = /^(\d+):(\d+)$/.exec(String(rec.score ?? ''));
@@ -103,8 +119,7 @@ export function paceNote(rec, market, label) {
   if (!end || played >= end) return null;
   const team = M.includes(U(rec.home)) ? [rec.home, Number(sc[1])] : M.includes(U(rec.away)) ? [rec.away, Number(sc[2])] : null;
   const pts = team ? team[1] : Number(sc[1]) + Number(sc[2]);
-  const pace = Math.round((pts / played) * end);
-  return `${team ? `${team[0]} has ` : ''}${pts} pts after ${played.toFixed(1)} of ${end} min - on pace for ${pace}, line ${ou[2]}`;
+  return { side: ou[1], line: Number(ou[2]), pts, played, end, pace: Math.round((pts / played) * end), team: team?.[0] ?? null };
 }
 
 /**
@@ -140,7 +155,7 @@ export function planGroup(group, rec, book, { tax = 0, minStake = 1 } = {}) {
   const h = Math.max(Math.round(gap / he), minStake);
   const after = { [A]: pa + (side === A ? h * he : 0) - staked - h, [B]: pb + (side === B ? h * he : 0) - staked - h };
   const locked = Math.min(after[A], after[B]);
-  return { ...base, hedge: { market: e.name, label: e.label, odds: e.price }, size: { stake: h, locked, after }, kind: locked > 0 ? 'lock' : 'cut', pace: paceNote(rec, picks[0].market, picks[0].label) };
+  return { ...base, hedge: { market: e.name, label: e.label, odds: e.price }, size: { stake: h, locked, after }, kind: locked > 0 ? 'lock' : 'cut', pace: paceNote(rec, picks[0].market, picks[0].label), against: paceAgainst(rec, picks[0].market, picks[0].label) };
 }
 
 /**
@@ -157,7 +172,7 @@ export function planHedge(b, rec, book, { tax = 0, minStake = 1 } = {}) {
     if (!e) continue;
     const odds = b.odds ?? b.expectedOdds;
     const size = hedgeSize({ stake: b.stake, odds, hedgeOdds: e.price, tax: b.grade?.winningsTax ?? tax, minStake });
-    return { bet: b, rec, pick, hedge: { market: e.name, label: e.label, odds: e.price }, size, kind: size.locked > 0 ? 'lock' : 'cut', pace: paceNote(rec, pick.market, pick.label) };
+    return { bet: b, rec, pick, hedge: { market: e.name, label: e.label, odds: e.price }, size, kind: size.locked > 0 ? 'lock' : 'cut', pace: paceNote(rec, pick.market, pick.label), against: paceAgainst(rec, pick.market, pick.label) };
   }
   const lines = book.filter((x) => U(x.name) === opp[0].market).map((x) => x.label);
   return { bet: b, rec, reason: lines.length ? `Betika has no "${opp[0].label}" right now (it has ${[...new Set(lines)].slice(0, 6).join(', ')})`

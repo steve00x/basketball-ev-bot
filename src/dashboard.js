@@ -127,7 +127,8 @@ export function startDashboard({ store, s, port = 3000, log = console, state = b
     if (url.pathname === '/api/state') {
       if (reload) for (const a of accts) a.store.reload();
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-      return res.end(JSON.stringify(accountData(accts, url.searchParams.get('account'), state)));
+      // a hedge alert waiting for your tap (main account), shown at the top of the page
+      return res.end(JSON.stringify({ ...accountData(accts, url.searchParams.get('account'), state), hedgeAlert: bets?.currentAlert?.() ?? null }));
     }
     if (url.pathname === '/api/ask') {
       if (reload) for (const a of accts) a.store.reload();
@@ -223,11 +224,13 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
 .chat-form button{padding:8px 14px;background:var(--acc);color:#fff;border-color:var(--acc);font-weight:600}
 .bet-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.bet-actions button{font:inherit;padding:7px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
 .bet-actions button.go{background:var(--ok);border-color:var(--ok);color:#fff;font-weight:600}.bet-actions button:disabled{opacity:.6;cursor:default}
+.hedge-alert{border:2px solid var(--warn);background:var(--warnbg);border-radius:12px;padding:12px 14px;margin-bottom:12px}.hedge-alert .tt{font-weight:700;font-size:15px}.hedge-alert p{margin:4px 0;white-space:pre-wrap}.hedge-alert .muted{font-size:12px}
 .bet-result{margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.chips button{font-size:12px;padding:4px 10px;border-radius:999px;color:var(--acc)}
 </style></head><body>
 <header><h1>EV Bot</h1><div class="seg" id="accts" role="group" aria-label="Betika account" hidden></div><div class="pills" id="pills"></div><button type="button" class="ctl" id="ctl" hidden></button><div class="muted" id="updated"></div></header>
 <main>
+<section class="hedge-alert" id="hedgealert" aria-live="assertive" hidden></section>
 <section class="alerts" id="alerts" aria-live="polite"></section>
 <section class="tiles" id="tiles"></section>
 <section class="card" aria-label="Ask the bot">
@@ -360,6 +363,21 @@ async function refresh() {
     el('span', 'tax ' + Math.round((m.tax ?? 0) * 100) + '%', 'pill'),
     (() => { const w = d.warnings ?? [], c = w.filter((x) => x.level === 'critical').length;
       return el('span', w.length ? (c ? '⛔ ' : '⚠ ') + w.length + (w.length > 1 ? ' problems' : ' problem') : '✓ all clear', 'pill ' + (c ? 'bad' : w.length ? 'warn' : 'ok')); })());
+  // hedge alert: drawn once per alert (refreshes don't reset its button), gone when used or expired
+  const ha = d.hedgeAlert, box = $('hedgealert');
+  // after a tap the result stays in the box until the next alert
+  if ((ha?.confirm ?? '') !== (box.dataset.token ?? '') && (ha || !box.querySelector('.bet-result'))) {
+    box.dataset.token = ha?.confirm ?? '';
+    box.hidden = !ha;
+    box.replaceChildren();
+    if (ha) {
+      box.append(el('div', '⚡ ' + ha.title, 'tt'));
+      for (const line of ha.lines || []) box.append(el('p', line));
+      box.append(el('p', 'Offer ends ' + new Date(ha.expires).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' - also on Telegram (reply YES).', 'muted'));
+      box.append(betButtons(ha));
+      document.title = '⚡ Hedge - EV Bot Dashboard';
+    } else document.title = 'EV Bot Dashboard';
+  }
   $('alerts').replaceChildren(...(d.warnings ?? []).map((w) => {
     const box = el('div', null, 'alert ' + w.level), body = el('div');
     body.append(el('span', w.level === 'critical' ? 'Critical' : 'Warning', 'lv'), el('span', w.title, 'tt'), el('div', w.detail, 'dt'));

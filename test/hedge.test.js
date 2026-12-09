@@ -209,3 +209,61 @@ test('bets on both sides of one game (as the scan sometimes places) are hedged a
   const even = planGroup([sa, bet({ odds: 2.35, betika: { ...mem.betika } })], memphisLive, book, { minStake: 10 });
   assert.match(even.reason, /as even as Betika's minimum stake allows: 14 if San Antonio, 14 if Memphis/);
 });
+
+test('hedge alerts: a profit to lock or a total running against you is offered once with a one-tap button, placed only on the tap', async () => {
+  const losing = bet();
+  const winning = bet({ odds: 3.5, selection: 'San Antonio to win', betika: { sport: 'basketball', parentMatchId: '555', market: 'WINNER (INCL. OVERTIME)', label: '2' } });
+  const t = setup({ bets: [losing, winning] });
+  const offers = [], prepared = [];
+  t.mb.onAlert = async (a) => offers.push(a);
+  t.mb.client.prepare = async (w) => { prepared.push(w); return true; };
+  const a = await t.mb.watchHedges();
+  // Under 55.5 on pace for 66 with 9.5 of 12 min gone: cut the loss; San Antonio @ 3.50 now 2.40: lock a profit
+  assert.equal(a.title, 'Hedge now: 1 profit to lock, a total running against you');
+  assert.match(a.lines.join('\n'), /on pace for 66, line 55.5[\s\S]*CUT LOSS[\s\S]*LOCK \+KES \d+/);
+  assert.equal(a.button, 'Place 2 hedges - KES 149');
+  assert.equal(offers.length, 1);
+  assert.deepEqual(prepared, [{ parentMatchId: '555', liveMatchId: '9' }]); // the match page opened ahead of the tap
+  assert.equal(t.placed.length, 0); // nothing without the tap
+  assert.equal(t.mb.currentAlert().confirm, a.confirm);
+  // the next check: nothing new, no second message
+  assert.equal(await t.mb.watchHedges(), null);
+  assert.equal(offers.length, 1);
+  // the tap
+  await t.mb.confirm(a.confirm);
+  await t.mb.lastBatch;
+  assert.equal(t.placed.length, 2);
+  assert.equal(t.mb.currentAlert(), null);
+  assert.ok(losing.hedgedBy && winning.hedgedBy);
+  assert.equal(await t.mb.watchHedges(), null); // hedged bets are not offered again
+});
+
+test('hedge alerts: small locks and early-quarter pace are left alone; an unanswered alert comes back after 5 min; never twice on one bet', async () => {
+  // only 3 of 12 minutes played: the pace is noise, no alert
+  const early = setup({ bets: [bet()] });
+  early.mb.feed.liveMatches = async () => [{ ...memphisLive, clock: '03:00', score: '10:9' }];
+  assert.equal(await early.mb.watchHedges(), null);
+  // not live: no alert
+  const pre = setup({ bets: [bet()] });
+  pre.mb.feed.liveMatches = async () => [];
+  assert.equal(await pre.mb.watchHedges(), null);
+
+  let now = +NOW;
+  const winning = bet({ odds: 3.5, betika: { sport: 'basketball', parentMatchId: '555', market: 'WINNER (INCL. OVERTIME)', label: '2' } });
+  const t = setup({ bets: [winning] });
+  t.mb.clock = () => new Date(now);
+  const first = await t.mb.watchHedges();
+  assert.match(first.title, /^Hedge now: lock \+KES \d+$/);
+  now += 3 * 60_000; // the 2-minute button has lapsed
+  assert.equal(t.mb.currentAlert(), null);
+  assert.equal(await t.mb.watchHedges(), null); // not yet 5 minutes
+  now += 2 * 60_000;
+  const again = await t.mb.watchHedges();
+  assert.ok(again && again.confirm !== first.confirm);
+  // a typed hedge goes first: the alert's button then refuses to hedge the same bet again
+  const typed = await t.mb.preview('hedge basketball');
+  await t.mb.confirm(typed.confirm);
+  const late = await t.mb.confirm(again.confirm);
+  assert.equal(late.status, 'already_hedged');
+  assert.equal(t.placed.length, 1);
+});
