@@ -322,7 +322,20 @@ function betButtons(r) {
   return row;
 }
 $('chatform').addEventListener('submit', (e) => { e.preventDefault(); ask($('chatq').value); });
-$('ctl').addEventListener('click', () => ask($('ctl').classList.contains('go') ? 'start' : 'stop'));
+// Stop / Start in the header: asks in a pop-up right there (the same preview and one-time confirm as typing "stop" / "start")
+$('ctl').addEventListener('click', async () => {
+  const btn = $('ctl'), action = btn.classList.contains('go') ? 'start' : 'stop', label = btn.textContent;
+  btn.disabled = true; btn.textContent = 'Checking...';
+  try {
+    const r = await (await fetch('/api/ask?q=' + action, { cache: 'no-store' })).json();
+    if (!r.confirm) { alert(r.title + '\\n\\n' + (r.lines || []).join('\\n')); return; }
+    if (!confirm(r.title + '\\n\\n' + (r.lines || []).join('\\n\\n'))) return;
+    btn.textContent = action === 'stop' ? 'Stopping...' : 'Starting...';
+    const out = await (await fetch('/api/bet', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: r.confirm }) })).json();
+    if (!['stopped', 'started'].includes(out.status)) alert(out.title + '\\n\\n' + (out.lines || []).join('\\n'));
+  } catch { alert('Bot not reachable - is it running?'); }
+  finally { btn.disabled = false; btn.textContent = label; await refresh(); }
+});
 chips(['How am I doing today?', 'Why no bets?', 'Any problems?', 'What is losing money?', 'Balance', 'Open bets', 'What is CLV?', 'Help']);
 async function refresh() {
   let d; try { d = await (await fetch('/api/state?account=' + encodeURIComponent(account), { cache: 'no-store' })).json(); } catch { $('updated').textContent = 'bot not reachable'; return; }
