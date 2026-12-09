@@ -246,7 +246,7 @@ async function scan() {
       if (!s.telegramChatId) log.info('telegram: TELEGRAM_CHAT_ID is not set - send any message to your bot on Telegram and it will reply with your chat id');
     }
     Object.assign(botState.mode, { betikaLive: s.betikaLive, liveBetting: s.liveBetting, liveBetsLive: s.liveBetsLive,
-      minEv: s.minEv, tax: s.winningsTax.betika, sports: s.sports });
+      scanning: true, minEv: s.minEv, tax: s.winningsTax.betika, sports: s.sports });
     const track = (r, k) => {
       if (!r) return;
       botState.scans++;

@@ -2,6 +2,7 @@
 import { beforeTax } from '../oddsMath.js';
 import { dedupeKey, matchup, selection } from '../scanner.js';
 import { betikaPick } from './odds.js';
+import { botState } from '../dashboard.js';
 
 // Statuses that may have taken money: these count toward the daily limits.
 const LIVE_STATUSES = new Set(['placed', 'unknown']);
@@ -23,12 +24,14 @@ export class BetikaExecutor {
     this.halted = false;         // only for a stake mismatch: scanning continues, betting stops
     this.consecutiveErrors = 0;
     this.pausedUntil = 0;        // after repeated errors, betting pauses briefly, then resumes
+    this.isStopped = () => !!botState.stopped; // "stop" on the dashboard or Telegram: no bets of its own until "start"
   }
 
   get pauseMs() { return (this.s.betikaErrorPauseMinutes ?? 15) * 60_000; }
 
   /** Returns a reason string if the bet must be skipped, else null. */
   check(opp, stake) {
+    if (this.isStopped()) return 'stopped_by_you';
     if (this.halted) return 'halted';
     if (Date.now() < this.pausedUntil) return 'paused_after_errors';
     if (opp.book !== this.book) return 'not_this_book';
@@ -54,7 +57,7 @@ export class BetikaExecutor {
       : Math.floor(Math.min(opp.stake, this.s.betikaMaxStake));
     const skip = this.check(opp, stake);
     if (skip) {
-      if (!['not_this_book', 'already_bet'].includes(skip)) this.log.info?.(`${this.book}: skip ${selection(opp)} (${skip})`);
+      if (!['not_this_book', 'already_bet', 'stopped_by_you'].includes(skip)) this.log.info?.(`${this.book}: skip ${selection(opp)} (${skip})`);
       return { status: 'skipped', reason: skip };
     }
     // Lowest after-tax price that still clears MIN_EV, and the posted price that gives it.

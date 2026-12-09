@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import { SPORTS } from './sports.js';
 import { teamSimilarity } from './teamMatch.js';
 import { gameOf, openBets, pickOfBet, planGroup, planHedge, processing, sportOf } from './hedge.js';
+import { botState } from './dashboard.js';
 
 const CONFIRM_MS = 2 * 60_000; // a preview's price is only good for a short while
 // Betika's page can show a price a hair under its odds list (4.09 vs 4.10): accept up to 1% below the price you were shown
@@ -257,15 +258,18 @@ const HELP = ['Write it like: "bet on arsenal over 1.5 for 100".',
   'Anything else on the Betika page: use its words, e.g. "bet on arsenal saka to score" or "bet on arsenal 1st booking".',
   'Add "vs chelsea" if the team name could be another club. Without a stake, your usual stake is used.',
   'Several favourites at once: "bet on 5 basketball and 5 tennis for 50".',
-  'Hedging your open bets: "hedge 5 matches" (best profit locks, basketball and tennis), "hedge basketball" (losing ones too), "hedge arsenal vs real madrid".'];
+  'Hedging your open bets: "hedge 5 matches" (best profit locks, basketball and tennis), "hedge basketball" (losing ones too), "hedge arsenal vs real madrid".',
+  '"stop" stops the bot\'s automatic betting (typed bets still work); "start" turns it back on. Both ask first.'];
 
 export class ManualBets {
   /**
    * s: main account settings; store: its bet log; client: its Betika browser (null = bot not scanning);
    * feed: BetikaAPI for looking matches and their markets up.
    */
-  constructor({ s, store, client, feed, notify = async () => {}, log = console, clock = () => new Date(), sports = ['soccer', 'basketball', 'tennis'] }) {
-    Object.assign(this, { s, store, client, feed, notify, log, clock, sports });
+  constructor({ s, store, client, feed, notify = async () => {}, log = console, clock = () => new Date(), sports = ['soccer', 'basketball', 'tennis'], state = botState }) {
+    Object.assign(this, { s, store, client, feed, notify, log, clock, sports, state });
+    // "stop" survives a restart: it is kept in the main bet log
+    if (client && store.data.stopped && !state.stopped) state.stopped = store.data.stopped;
     this.pending = new Map(); // token -> preview
     this.busy = false;
   }
@@ -315,8 +319,10 @@ export class ManualBets {
     const t = String(text ?? '').toLowerCase().replace(/[’']/g, "'").replace(/[!?]+/g, ' ').replace(/\s+/g, ' ').trim();
     const hedge = parseHedgeCommand(t);
     const bulk = !hedge && parseBulkCommand(t);
-    let cmd = !hedge && !bulk && parseBetCommand(text);
-    if (!hedge && !bulk && !cmd) return null;
+    const control = parseControlCommand(t);
+    let cmd = !hedge && !bulk && !control && parseBetCommand(text);
+    if (!hedge && !bulk && !control && !cmd) return null;
+    if (control) return this.controlPreview(control);
     if (!this.client) return { title: 'Bets can\'t be placed right now', lines: ['Bet commands work while the bot is scanning with Betika on (BETIKA_ENABLED=true), not in dashboard-only mode.'], suggest: [] };
     if (hedge) return this.hedgePreview(hedge);
     if (bulk) return this.bulkPreview(bulk);
@@ -542,11 +548,41 @@ export class ManualBets {
    * Place a previewed bet or batch (each preview once). One bet: placed now, result returned.
    * Several: placed one after another in the background; each result goes to the bet log and Telegram.
    */
+  /** Is automatic betting stopped? { at } if so, else null. */
+  get stopped() { return this.state.stopped ?? null; }
+
+  /** Stop or start the bot's own (automatic) bets, kept across restarts. Typed bets and hedges still work. */
+  setStopped(on) {
+    const v = on ? { at: this.clock().toISOString() } : null;
+    this.state.stopped = v;
+    this.store.data.stopped = v;
+    this.store.save();
+  }
+
+  /** "stop" / "start": what it will do, with a button. */
+  controlPreview(action) {
+    if (!this.client) return { title: 'Not available', lines: ['Start and stop work while the bot is scanning, not in dashboard-only mode.'], suggest: [] };
+    const since = this.stopped && new Date(this.stopped.at).toLocaleString('en-GB', { timeZone: 'Africa/Nairobi', weekday: 'short', hour: '2-digit', minute: '2-digit' });
+    if (action === 'stop' && this.stopped) return { title: 'Already stopped', lines: [`Automatic betting has been stopped since ${since} (Kenya time). Type "start" to turn it back on.`], suggest: ['start'] };
+    if (action === 'start' && !this.stopped) return { title: 'Already running', lines: ['Automatic betting is on. Type "stop" to stop it.'], suggest: ['stop'] };
+    const confirm = this.hold({ type: 'control', action, items: [] });
+    return action === 'stop'
+      ? { title: 'Stop automatic betting?', lines: ['The bot stops placing its own bets on all accounts until you type "start" - also after a restart.', 'It keeps scanning, and your typed bets and hedges still work. Bets already placed are not affected.'], confirm, button: 'Stop auto-betting', suggest: [] }
+      : { title: 'Start automatic betting?', lines: [`The bot has been stopped since ${since} (Kenya time). It will place its own bets again from the next scan, within the usual limits.`], confirm, button: 'Start auto-betting', suggest: [] };
+  }
+
   async confirm(token) {
     this.cleanup();
     const p = this.pending.get(String(token ?? ''));
     if (!p) return { title: 'Nothing to place', lines: ['That bet has expired or was already sent. Type the command again.'], status: 'expired' };
     this.pending.delete(String(token));
+    if (p.type === 'control') {
+      this.setStopped(p.action === 'stop');
+      this.log.info?.(`auto-betting ${p.action === 'stop' ? 'stopped' : 'started'} by command`);
+      return p.action === 'stop'
+        ? { title: 'Automatic betting stopped', lines: ['No new bets of its own until you type "start". Scanning, typed bets and hedges carry on.'], status: 'stopped' }
+        : { title: 'Automatic betting on', lines: ['It will bet again from the next scan.'], status: 'started' };
+    }
     if (this.busy) return { title: 'Busy', lines: ['Other bet commands are still being placed. Try again when they are done.'], status: 'busy' };
     const total = p.items.reduce((t, i) => t + i.stake, 0);
     const why = this.check(total, p.items.length);
@@ -598,8 +634,14 @@ export function parseBulkCommand(t) {
   return parts.length && parts.every((p) => p.n > 0) ? { parts, stake: m[2] ? Number(m[2]) : null } : null;
 }
 
+/** "stop" / "stop the bot" / "pause betting" -> 'stop'; "start" / "resume betting" -> 'start'; else null. */
+export function parseControlCommand(t) {
+  const m = /^(?:please )?(stop|pause|halt|start|resume|unpause)(?: the)?(?: bot| betting| auto ?-?betting| automatic betting| bets| bot betting)?$/.exec(t);
+  return m ? (/^(stop|pause|halt)$/.test(m[1]) ? 'stop' : 'start') : null;
+}
+
 /**
- * "hedge 5 matches" -> { count: 5, sports: basketball+tennis }; "hedge basketball" -> { sports: ['basketball'] };
+ * "hedge 5 matches" ->{ count: 5, sports: basketball+tennis }; "hedge basketball" -> { sports: ['basketball'] };
  * "hedge the match between arsenal and real madrid" / "hedge arsenal vs real madrid" / "hedge arsenal" -> { teams }.
  */
 export function parseHedgeCommand(t) {

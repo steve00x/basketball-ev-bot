@@ -38,6 +38,7 @@ export function dashboardData(store, s, state = botState, now = new Date()) {
     nextScan: state.nextScan,
     credits: state.credits,
     oddsPapi: state.oddsPapi,
+    stopped: state.stopped ?? null,
     today: {
       placed: placedToday.length,
       staked: placedToday.reduce((t, b) => t + (b.stake ?? 0), 0),
@@ -182,6 +183,7 @@ const PAGE = `<!doctype html>
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
 header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding:16px;border-bottom:1px solid var(--line);background:var(--card)}
 h1{font-size:18px;margin:0}main{padding:16px;max-width:1200px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+.ctl{font:inherit;font-size:12px;font-weight:700;padding:4px 12px;border-radius:999px;border:1px solid currentColor;background:transparent;cursor:pointer}.ctl.stop{color:var(--bad)}.ctl.go{color:var(--ok)}
 .pills{display:flex;flex-wrap:wrap;gap:6px}.pill{padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:var(--accbg);color:var(--acc)}
 .pill.ok{background:var(--okbg);color:var(--ok)}.pill.warn{background:var(--warnbg);color:var(--warn)}.pill.bad{background:var(--badbg);color:var(--bad)}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px}
@@ -224,7 +226,7 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
 .bet-result{margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.chips button{font-size:12px;padding:4px 10px;border-radius:999px;color:var(--acc)}
 </style></head><body>
-<header><h1>EV Bot</h1><div class="seg" id="accts" role="group" aria-label="Betika account" hidden></div><div class="pills" id="pills"></div><div class="muted" id="updated"></div></header>
+<header><h1>EV Bot</h1><div class="seg" id="accts" role="group" aria-label="Betika account" hidden></div><div class="pills" id="pills"></div><button type="button" class="ctl" id="ctl" hidden></button><div class="muted" id="updated"></div></header>
 <main>
 <section class="alerts" id="alerts" aria-live="polite"></section>
 <section class="tiles" id="tiles"></section>
@@ -310,7 +312,7 @@ function betButtons(r) {
       const res = await fetch('/api/bet', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: r.confirm }) });
       out = await res.json();
     } catch { out = { title: 'Bot not reachable', lines: ['Check My Bets on Betika before trying again.'] }; }
-    const done = el('div', null, 'bet-result ' + (out.status === 'placed' ? 'pos' : out.status === 'dry_run' || out.status === 'started' ? '' : 'neg'));
+    const done = el('div', null, 'bet-result ' + (out.status === 'placed' ? 'pos' : ['dry_run', 'started', 'stopped'].includes(out.status) ? '' : 'neg'));
     done.append(el('div', out.title, 'tt'));
     for (const line of out.lines || []) done.append(el('p', line));
     row.replaceWith(done);
@@ -320,6 +322,7 @@ function betButtons(r) {
   return row;
 }
 $('chatform').addEventListener('submit', (e) => { e.preventDefault(); ask($('chatq').value); });
+$('ctl').addEventListener('click', () => ask($('ctl').classList.contains('go') ? 'start' : 'stop'));
 chips(['How am I doing today?', 'Why no bets?', 'Any problems?', 'What is losing money?', 'Balance', 'Open bets', 'What is CLV?', 'Help']);
 async function refresh() {
   let d; try { d = await (await fetch('/api/state?account=' + encodeURIComponent(account), { cache: 'no-store' })).json(); } catch { $('updated').textContent = 'bot not reachable'; return; }
@@ -332,7 +335,12 @@ async function refresh() {
   }
   for (const b of $('accts').children) b.setAttribute('aria-pressed', String(b.textContent === d.account));
   const m = d.mode ?? {};
+  // Stop / Start: asks first (same preview and confirm as a typed "stop" / "start"); hidden in dashboard-only mode
+  $('ctl').hidden = !m.scanning;
+  $('ctl').textContent = d.stopped ? '▶ Start auto-betting' : '■ Stop auto-betting';
+  $('ctl').className = 'ctl ' + (d.stopped ? 'go' : 'stop');
   const pills = $('pills'); pills.replaceChildren(
+    ...(d.stopped ? [el('span', '■ AUTO-BETTING STOPPED', 'pill bad')] : []),
     el('span', m.betikaLive ? 'LIVE BETTING' : 'DRY RUN', 'pill ' + (m.betikaLive ? 'ok' : 'warn')),
     el('span', m.liveBetting ? (m.liveBetsLive && m.betikaLive ? 'in-play: real' : 'in-play: dry run') : 'in-play: off', 'pill'),
     el('span', 'min EV ' + pct(m.minEv), 'pill'),

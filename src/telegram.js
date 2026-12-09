@@ -124,7 +124,7 @@ export class TelegramChat {
     const r = await this.bets.preview(text);
     if (!r) return false;
     this.betToken = r.confirm ?? null;
-    await this.send(formatAnswer(r) + (r.confirm ? '\n\nReply YES to place it or NO to cancel.' : ''), r.confirm ? ['YES', 'NO'] : []);
+    await this.send(formatAnswer(r) + (r.confirm ? `\n\nReply YES to ${/auto-betting/.test(r.button ?? '') ? 'confirm' : 'place it'} or NO to cancel.` : ''), r.confirm ? ['YES', 'NO'] : []);
     return true;
   }
 
