@@ -229,7 +229,8 @@ const EXAMPLES = ['How am I doing today?', 'Why no bets?', 'What is losing money
  * Returns { title, lines: [string], suggest: [string] }.
  */
 export function answer(question, ctx) {
-  const q = String(question ?? '').toLowerCase().replace(/[’']/g, "'").trim().slice(0, 300);
+  // "Jarvis, ..." (the dashboard's voice): the name is dropped; the name alone asks for a briefing
+  const q = jarvisless(String(question ?? '').toLowerCase().replace(/[’']/g, "'").trim().slice(0, 300));
   const now = ctx.now ?? new Date();
   const accounts = ctx.accounts ?? [];
   if (!accounts.length) return { title: 'No data', lines: ['The bot has no accounts loaded yet.'], suggest: [] };
@@ -242,6 +243,10 @@ export function answer(question, ctx) {
   const who = acc.name === 'main' ? 'Main account' : `${acc.name[0].toUpperCase()}${acc.name.slice(1)}`;
   const reply = (title, lines, suggest = []) => ({ title: `${title}${accounts.length > 1 ? ` - ${who}` : ''}`, lines, suggest });
   const has = (re) => re.test(q);
+
+  if (q === 'briefing' || has(/\b(brief( me)?|briefing|sitrep|status report|catch me up|what did i miss|good (morning|afternoon|evening))\b/)) {
+    return reply('Briefing', briefing(d, ctx.state ?? {}, bets, now), ['Open bets', 'Any problems?', 'What is losing money?']);
+  }
 
   if (!q || has(/^(help|hi|hello|hey|menu|\?)\b|what can you/)) {
     return { title: 'Ask me about the bot', lines: ['I answer from your bet log, settings and the bot\'s live state. I can\'t change settings.',
@@ -390,6 +395,36 @@ function betLines(b, now) {
   const c = clv(b);
   if (c != null) out.push(`CLV ${pct(c)}: ${c > 0 ? 'the odds taken beat the closing price - a good bet whatever the result.' : 'the price got better after the bet (the market moved against it).'}`);
   if (b.message && b.status !== 'placed') out.push(`Note: ${b.message}`);
+  return out;
+}
+
+/** "jarvis, how am i doing" -> "how am i doing"; "hey jarvis" -> "briefing". */
+export function jarvisless(q) {
+  const rest = q.replace(/^(hey |hi |ok |okay |yo )?jarvis\b[\s,.!?:-]*/, '');
+  return rest === q ? q : rest || 'briefing';
+}
+
+/** Jarvis's briefing: today so far, what is running, money, the bot itself and anything needing a look. */
+export function briefing(d, state, bets, now = new Date()) {
+  const h = new Date(now).getHours();
+  const out = [`Good ${h < 12 ? 'morning' : h < 17 ? 'afternoon' : 'evening'}.`];
+  const midnight = new Date(now); midnight.setHours(0, 0, 0, 0);
+  const t = totals(realBets(bets).filter((b) => new Date(b.at) >= midnight));
+  out.push(!t.n ? 'No real bets yet today.'
+    : `Today: ${plural(t.n, 'bet')}, ${t.won} won, ${t.lost} lost${t.settled ? `, ${signedKes(t.profit)} so far` : ''}.`);
+  const running = realBets(bets).filter((b) => !finalOutcome(b) && !b.hedgeOf);
+  const hedged = running.filter((b) => b.hedgedBy).length;
+  if (running.length) out.push(`${plural(running.length, 'bet')} still running${hedged ? `, ${hedged} already hedged` : ''}.`);
+  const auto = bets.filter((b) => b.autoHedge && new Date(b.at) >= midnight && ['placed', 'unknown'].includes(b.status));
+  if (auto.length) out.push(`Auto-hedges today: ${auto.length}${auto.some((b) => b.autoLock) ? ` (${auto.filter((b) => b.autoLock).length} locking in a profit)` : ''}.`);
+  if (d.balance != null) out.push(`Balance ${kes(d.balance)}.`);
+  if (state.stopped) out.push('Automatic betting is stopped - say "start" to resume.');
+  else if (d.nextScan) {
+    const m = Math.round((new Date(d.nextScan) - now) / 60_000);
+    out.push(m > 0 ? `Next full scan in ${plural(m, 'minute')}.` : 'A scan is running now.');
+  }
+  const w = (d.warnings ?? []).slice(0, 3);
+  out.push(w.length ? `Needs a look: ${w.map((x) => x.title).join('; ')}.` : 'No problems.');
   return out;
 }
 

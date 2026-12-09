@@ -4,6 +4,14 @@ import { matchup, selection } from './scanner.js';
 const MARKET_NAMES = { h2h: 'Moneyline', spreads: 'Spread', totals: 'Total', double_chance: 'Double Chance', draw_no_bet: 'Draw No Bet', team_totals: 'Team Total' };
 const titleCase = (s) => s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 
+/** The last 50 messages the bot sent you (bets, hedges, arbs, halts), for the dashboard's Jarvis to read out. */
+export const events = [];
+let eventId = 0;
+export function recordEvent(text, at = new Date()) {
+  events.push({ id: ++eventId, at: at.toISOString(), text: String(text) });
+  if (events.length > 50) events.shift();
+}
+
 export function formatOpportunity(o) {
   const market = MARKET_NAMES[o.market] ?? titleCase(o.market);
   const tip = o.commenceTime.toUTCString().replace(/:\d\d GMT$/, ' UTC');
@@ -50,6 +58,7 @@ export class Notifier {
 
   /** opportunities: lists of +EV picks go to Telegram only with TELEGRAM_OPPORTUNITIES=true (they are many). */
   async remote(msgs, { opportunities = false } = {}) {
+    if (!opportunities) for (const m of msgs) recordEvent(m);
     const { discordWebhookUrl: discord, telegramBotToken: tgToken, telegramChatId: tgChat } = this.s;
     if (discord) {
       for (const c of chunks(msgs, 1900)) await this.post(discord, { content: `\`\`\`\n${c}\n\`\`\`` }, 'Discord');

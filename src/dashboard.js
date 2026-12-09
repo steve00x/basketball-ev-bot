@@ -8,6 +8,7 @@ import { breakdown, clv, warnings } from './insights.js';
 import { profitCurve, resultsSummary } from './settle.js';
 import { hedgeRows } from './hedge.js';
 import { arbBoard, marketName } from './arbs.js';
+import { events } from './notifier.js';
 
 /** Live status the scan loop updates; the dashboard reads it. */
 export const botState = {
@@ -143,7 +144,8 @@ export function startDashboard({ store, s, port = 3000, log = console, state = b
       // live bets: the games in play this account has money on (Betika live feed, cached 15 s)
       const acct = accts.find((x) => x.name === url.searchParams.get('account')) ?? accts[0];
       const liveBets = bets?.liveBoard ? await bets.liveBoard(acct.store).catch(() => []) : [];
-      return res.end(JSON.stringify({ ...accountData(accts, url.searchParams.get('account'), state), hedgeAlert: bets?.currentAlert?.() ?? null, liveBets }));
+      // events: what the bot last told you (Telegram), for Jarvis to show and read out
+      return res.end(JSON.stringify({ ...accountData(accts, url.searchParams.get('account'), state), hedgeAlert: bets?.currentAlert?.() ?? null, liveBets, events: events.slice(-20) }));
     }
     if (url.pathname === '/api/ask') {
       if (reload) for (const a of accts) a.store.reload();
@@ -237,6 +239,9 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
 .chat-form{display:flex;gap:8px}.chat-form input{flex:1;min-width:0;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
 .chat-form button,.chips button{font:inherit;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);cursor:pointer}
 .chat-form button{padding:8px 14px;background:var(--acc);color:#fff;border-color:var(--acc);font-weight:600}
+.jarvis{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:10px}.jarvis button{font:inherit;padding:7px 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+.jarvis button.on{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}.jarvis label{display:flex;align-items:center;gap:6px;cursor:pointer}.jarvis .muted{font-size:12px}
+.msg.jv{border-left:3px solid var(--acc)}.msg.jv .tt{color:var(--acc)}
 .bet-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.bet-actions button{font:inherit;padding:7px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
 .bet-actions button.go{background:var(--ok);border-color:var(--ok);color:#fff;font-weight:600}.bet-actions button:disabled{opacity:.6;cursor:default}
 .hedges{display:grid;gap:10px;margin-top:8px}.hrow{border:1px solid var(--line);border-radius:10px;padding:10px 12px}.hrow .top{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:baseline;justify-content:space-between}.hrow .game{font-weight:600}.hrow .tag{font-size:11px;font-weight:700;padding:1px 8px;border-radius:999px;background:var(--accbg);color:var(--acc)}.hrow .tag.auto{background:var(--warnbg);color:var(--warn)}
@@ -262,11 +267,13 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
 <section class="card" aria-label="Live bets"><h2>Live bets</h2><div class="muted" id="livenote"></div><div class="lives" id="lives" aria-live="polite"></div></section>
 <section class="card" aria-label="Arbitrage" id="arbcard"><h2>Arbitrage</h2><div class="muted" id="arbnote"></div><div class="lives" id="arbs"></div></section>
 <section class="card" aria-label="Ask the bot">
-  <h2>Ask the bot</h2>
+  <h2>Jarvis - ask the bot</h2>
+  <div class="jarvis"><button type="button" id="jmic" aria-pressed="false">Talk</button><button type="button" id="jbrief">Brief me</button>
+    <label><input type="checkbox" id="jvoice"> Speak replies and news</label><label><input type="checkbox" id="jwake"> Always listen for "Jarvis"</label><span class="muted" id="jstat"></span></div>
   <div class="chat-log" id="chatlog" aria-live="polite"></div>
   <form class="chat-form" id="chatform" autocomplete="off"><input id="chatq" maxlength="300" placeholder="e.g. Why no bets? or: bet on arsenal over 1.5 for 100" aria-label="Your question"><button type="submit">Ask</button></form>
   <div class="chips" id="chips"></div>
-  <div class="note">Answers come from your bet log, settings and the bot's live state, on this PC - no AI, nothing sent anywhere. It can't change settings. A command starting with &quot;bet&quot; (e.g. bet on arsenal over 1.5 for 100) is looked up on Betika and placed on your main account only after you press Place bet, within your daily limits; the scan carries on as normal.</div>
+  <div class="note">Answers come from your bet log, settings and the bot's live state, on this PC - no AI, nothing sent anywhere. The voice is your computer's own; Talk and Always listen use your browser's speech recognition, which sends what the microphone hears to Google (Chrome) or Microsoft (Edge) to turn it into text - with Always listen on, that is everything said near this PC while the page is open. It can't change settings. A command starting with &quot;bet&quot; (e.g. bet on arsenal over 1.5 for 100) is looked up on Betika and placed on your main account only after you press Place bet, within your daily limits; the scan carries on as normal.</div>
 </section>
 <section class="card">
   <div class="chart-head">
@@ -323,7 +330,9 @@ function chips(list) { const c = $('chips'); c.replaceChildren(); for (const q o
 async function ask(q) {
   q = String(q || '').trim(); if (!q) return;
   const log = $('chatlog'); log.append(el('div', q, 'msg me')); $('chatq').value = '';
-  let r; try { r = await (await fetch('/api/ask?account=' + encodeURIComponent(account) + '&q=' + encodeURIComponent(q), { cache: 'no-store' })).json(); }
+  // "Jarvis, bet on ..." works like "bet on ..."; the name alone asks for a briefing
+  const asked = q.replace(/^(hey |hi |ok |okay )?jarvis[ ,.!?:-]*/i, '') || 'briefing';
+  let r; try { r = await (await fetch('/api/ask?account=' + encodeURIComponent(account) + '&q=' + encodeURIComponent(asked), { cache: 'no-store' })).json(); }
   catch { r = { title: 'Bot not reachable', lines: ['Is the bot running?'], suggest: [] }; }
   const m = el('div', null, 'msg bot'); m.append(el('div', r.title, 'tt'));
   for (const line of r.lines || []) m.append(el('p', line));
@@ -331,13 +340,15 @@ async function ask(q) {
   log.append(m); while (log.children.length > 40) log.firstChild.remove();
   log.scrollTop = log.scrollHeight;
   if (r.suggest && r.suggest.length) chips(r.suggest);
+  jsay([r.title].concat((r.lines || []).slice(0, 6)).join('. ') + (r.confirm ? '. Say confirm to place it, or cancel.' : ''));
 }
 // a bet command's preview: Place bet / Cancel. Each preview can be placed once; the buttons go away after a click.
 function betButtons(r) {
   const row = el('div', null, 'bet-actions');
   const go = el('button', r.button || ((r.real ? 'Place bet - ' : 'Dry run - ') + kes(r.stake) + ' @ ' + r.odds), 'go'); go.type = 'button';
   const no = el('button', 'Cancel'); no.type = 'button';
-  no.onclick = () => { row.replaceChildren(el('p', 'Cancelled - nothing placed.', 'muted')); };
+  pendingBet = { go, no }; pendingAt = Date.now(); // for a spoken "confirm" / "cancel"
+  no.onclick = () => { row.replaceChildren(el('p', 'Cancelled - nothing placed.', 'muted')); jsay('Cancelled. Nothing placed.'); };
   go.onclick = async () => {
     go.disabled = no.disabled = true; go.textContent = 'Placing...';
     let out;
@@ -349,12 +360,133 @@ function betButtons(r) {
     done.append(el('div', out.title, 'tt'));
     for (const line of out.lines || []) done.append(el('p', line));
     row.replaceWith(done);
+    jsay([out.title].concat((out.lines || []).slice(0, 2)).join('. '));
     refresh();
   };
   row.append(go, no);
   return row;
 }
 $('chatform').addEventListener('submit', (e) => { e.preventDefault(); ask($('chatq').value); });
+
+// ---- Jarvis: speaks replies and the bot's news (bets, hedges, arbs, halts) and takes spoken questions and commands.
+// Free and in the browser: the voice is the computer's own; listening uses the browser's speech recognition
+// (Chrome / Edge send the audio to Google / Microsoft to turn it into text). Bets still need "confirm" or the button.
+let pendingBet = null, pendingAt = 0, jSpokeAt = 0, lastEvent = null, voiceOn = false, voiceReady = false;
+try { voiceOn = localStorage.getItem('evbot-voice') === '1'; } catch {}
+$('jvoice').checked = voiceOn;
+function sayable(t) {
+  return String(t).replace(/[+]KES ([0-9][0-9.,]*)/g, 'plus $1 shillings').replace(/-KES ([0-9][0-9.,]*)/g, 'minus $1 shillings')
+    .replace(/KES ([0-9][0-9.,]*)/g, '$1 shillings').replace(/ @ /g, ' at ').replace(/[+]([0-9])/g, 'plus $1')
+    .replace(/[\\u{1F300}-\\u{1FAFF}\\u{2600}-\\u{27BF}]/gu, '').replace(/[_*#]/g, ' ');
+}
+function pickVoice() {
+  const vs = window.speechSynthesis ? speechSynthesis.getVoices() : [];
+  const en = vs.filter((v) => /^en/i.test(v.lang));
+  return en.find((v) => /en-GB/i.test(v.lang) && /(male|george|ryan|daniel|thomas|arthur)/i.test(v.name) && !/female/i.test(v.name))
+    || en.find((v) => /en-GB/i.test(v.lang)) || en[0] || null;
+}
+function jsay(text) {
+  if (!voiceOn || !window.speechSynthesis || !text) return;
+  const u = new SpeechSynthesisUtterance(sayable(text).slice(0, 600));
+  const v = pickVoice(); if (v) { u.voice = v; u.lang = v.lang; }
+  u.rate = 1.02; u.onend = () => { jSpokeAt = Date.now(); };
+  speechSynthesis.speak(u);
+}
+// browsers only let a page speak after a click on it: the first click wakes the voice
+document.addEventListener('click', () => { if (voiceOn && !voiceReady && window.speechSynthesis) { voiceReady = true; speechSynthesis.cancel(); } }, { once: false });
+$('jvoice').addEventListener('change', () => {
+  voiceOn = $('jvoice').checked; voiceReady = true;
+  try { localStorage.setItem('evbot-voice', voiceOn ? '1' : '0'); } catch {}
+  if (voiceOn) jsay('Jarvis online. I will read out replies and anything the bot reports.'); else if (window.speechSynthesis) speechSynthesis.cancel();
+});
+$('jbrief').addEventListener('click', () => ask('briefing'));
+// the bot's news: every message it sends you (Telegram) since the page opened, shown here and read out
+function jarvisEvents(list) {
+  if (!list.length) { if (lastEvent == null) lastEvent = 0; return; }
+  const top = list[list.length - 1].id;
+  if (lastEvent == null || top < lastEvent) { lastEvent = top; return; } // page just opened (or the bot restarted): only newer news
+  const fresh = list.filter((e) => e.id > lastEvent); lastEvent = top;
+  const log = $('chatlog');
+  for (const e of fresh) {
+    const lines = String(e.text).split('\\n').filter(Boolean);
+    const m = el('div', null, 'msg bot jv'); m.append(el('div', 'Jarvis: ' + lines[0], 'tt'));
+    for (const line of lines.slice(1, 8)) m.append(el('p', line));
+    log.append(m);
+    jsay(lines.slice(0, 2).join('. '));
+  }
+  while (log.children.length > 40) log.firstChild.remove();
+  log.scrollTop = log.scrollHeight;
+}
+(() => {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const mic = $('jmic');
+  if (!SR) { mic.disabled = true; $('jstat').textContent = 'Talking needs Chrome or Edge; typing works everywhere.'; return; }
+  // Two ways to listen: Talk (one question, then stops) or "Always listen" (keeps listening; acts only on what
+  // follows the word "Jarvis", or on the next sentence after "Jarvis" alone / a press of Talk)
+  let rec = null, mode = null, wake = false, awaitUntil = 0, retry = 1000;
+  try { wake = localStorage.getItem('evbot-wake') === '1'; } catch {}
+  $('jwake').checked = wake;
+  const NAME = /(?:^|[^a-z])(?:hey |hi |ok |okay )?(?:jarvis|jervis|javis|jarvi)[ ,.!?:-]*(.*)$/;
+  const status = (t) => { $('jstat').textContent = t; };
+  const idle = () => status(wake ? 'Listening for "Jarvis"...' : '');
+  function handle(said, needName) {
+    said = String(said || '').trim(); if (!said) return;
+    // never react to its own voice
+    if ((window.speechSynthesis && speechSynthesis.speaking) || Date.now() - jSpokeAt < 800) return;
+    const lower = said.toLowerCase();
+    const m = NAME.exec(lower);
+    const live = pendingBet && pendingBet.go.isConnected && !pendingBet.go.disabled;
+    const recentBet = live && Date.now() - pendingAt < 30000;
+    const yes = /^(yes|confirm|place it|do it|go ahead)/, no = /^(no|cancel|stop that|forget it)/;
+    let cmd;
+    if (m) cmd = m[1].trim();
+    else if (!needName || Date.now() < awaitUntil || (recentBet && (yes.test(lower) || no.test(lower)))) cmd = lower;
+    else return; // talk not meant for Jarvis
+    if (!cmd) { awaitUntil = Date.now() + 8000; status('Yes? Listening for your question...'); jsay('Yes?'); return; }
+    awaitUntil = 0; idle();
+    if (live && yes.test(cmd)) { $('chatlog').append(el('div', said, 'msg me')); pendingBet.go.click(); return; }
+    if (live && no.test(cmd)) { $('chatlog').append(el('div', said, 'msg me')); pendingBet.no.click(); return; }
+    ask(cmd);
+  }
+  function listen(how) {
+    if (rec) return;
+    mode = how;
+    rec = new SR(); rec.lang = 'en-GB'; rec.continuous = how === 'wake'; rec.interimResults = false; rec.maxAlternatives = 1;
+    if (how === 'once') { mic.classList.add('on'); mic.setAttribute('aria-pressed', 'true'); mic.textContent = 'Listening...'; status(''); }
+    else idle();
+    rec.onresult = (e) => {
+      for (let i = e.resultIndex; i < e.results.length; i++) if (e.results[i].isFinal) handle(e.results[i][0].transcript, mode === 'wake');
+      retry = 1000;
+    };
+    rec.onerror = (e) => {
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { status('Allow the microphone for this page (the icon in the address bar), then click anywhere.'); blocked = true; }
+      else if (e.error === 'no-speech' || e.error === 'aborted') { if (mode === 'once') status('Did not hear anything.'); }
+      else { status('Could not listen: ' + e.error + ' - trying again...'); retry = Math.min(retry * 2, 30000); }
+    };
+    rec.onend = () => {
+      rec = null; mic.classList.remove('on'); mic.setAttribute('aria-pressed', 'false'); mic.textContent = 'Talk';
+      // the browser stops listening now and then (silence, network): start again while "Always listen" is on
+      if (wake && !blocked) setTimeout(() => { if (wake && !rec) listen('wake'); }, mode === 'wake' ? retry : 300);
+    };
+    try { rec.start(); } catch { rec = null; }
+  }
+  let blocked = false;
+  mic.addEventListener('click', () => {
+    if (wake && rec) { awaitUntil = Date.now() + 8000; status('Yes? Listening for your question...'); jsay('Yes?'); return; }
+    if (rec) { rec.stop(); return; }
+    if (window.speechSynthesis) speechSynthesis.cancel();
+    listen('once');
+  });
+  $('jwake').addEventListener('change', () => {
+    wake = $('jwake').checked; blocked = false;
+    try { localStorage.setItem('evbot-wake', wake ? '1' : '0'); } catch {}
+    if (wake) { if (rec) rec.stop(); else listen('wake'); jsay('Listening. Say Jarvis when you need me.'); }
+    else { if (rec) rec.stop(); status(''); }
+  });
+  // a click on the page lets the browser use the microphone again (after a reload or a refusal)
+  document.addEventListener('click', () => { if (wake && !rec) { blocked = false; listen('wake'); } });
+  if (wake) listen('wake');
+})();
 // Stop / Start in the header: asks in a pop-up right there (the same preview and one-time confirm as typing "stop" / "start")
 $('ctl').addEventListener('click', async () => {
   const btn = $('ctl'), action = btn.classList.contains('go') ? 'start' : 'stop', label = btn.textContent;
@@ -372,6 +504,7 @@ $('ctl').addEventListener('click', async () => {
 chips(['How am I doing today?', 'Why no bets?', 'Any problems?', 'What is losing money?', 'Balance', 'Open bets', 'What is CLV?', 'Help']);
 async function refresh() {
   let d; try { d = await (await fetch('/api/state?account=' + encodeURIComponent(account), { cache: 'no-store' })).json(); } catch { $('updated').textContent = 'bot not reachable'; return; }
+  jarvisEvents(d.events || []);
   // account switch, shown only with more than one Betika account
   const names = d.accounts ?? [];
   $('accts').hidden = names.length < 2;

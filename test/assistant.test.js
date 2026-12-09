@@ -96,3 +96,33 @@ test('what if: re-checks past bets and shows the difference', () => {
   assert.match(text(answer('what if I stopped curling', c)), /no bets matching "curling"/);
   assert.match(text(answer('what if min ev was 1%', c)), /looser than your settings/);
 });
+
+test('jarvis: the name is dropped from questions; the name alone or "brief me" gives a briefing', async () => {
+  const { jarvisless } = await import('../src/assistant.js');
+  assert.equal(jarvisless('jarvis, how am i doing today?'), 'how am i doing today?');
+  assert.equal(jarvisless('hey jarvis'), 'briefing');
+  assert.equal(jarvisless('balance'), 'balance');
+  for (const q of ['Jarvis', 'brief me', 'Good evening', 'what did I miss?']) {
+    const r = answer(q, ctx());
+    assert.match(r.title, /^Briefing/, q);
+    const t = text(r);
+    assert.match(t, /Good evening\./);
+    assert.match(t, /Today: 3 bets, 1 won, 1 lost, \+KES 4 so far\./);
+    assert.match(t, /1 bet still running\./);
+  }
+  assert.match(text(answer('jarvis how am i doing today', ctx())), /^Results, today/);
+});
+
+test('jarvis: every message the bot sends you is kept (last 50) for the dashboard to read out; opportunity lists are not', async () => {
+  const { Notifier, events } = await import('../src/notifier.js');
+  const n = new Notifier(makeSettings({}), { fetchImpl: async () => ({ ok: true }), out: { log() {}, warn() {} }, quiet: true });
+  const before = events.length ? events.at(-1).id : 0;
+  await n.sendText('AUTO-HEDGE PLACED: A vs B\nOriginal: ...');
+  await n.sendOpportunities([]);
+  const last = events.at(-1);
+  assert.equal(last.text, 'AUTO-HEDGE PLACED: A vs B\nOriginal: ...');
+  assert.ok(last.id > before);
+  for (let i = 0; i < 60; i++) await n.sendText(`m${i}`);
+  assert.equal(events.length, 50);
+  assert.equal(events.at(-1).text, 'm59');
+});
