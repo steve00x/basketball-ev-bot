@@ -79,8 +79,8 @@ export class Store {
   }
 
   /** Live bets since local midnight whose status is in `statuses`. */
-  liveBetsToday(statuses) {
-    const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+  liveBetsToday(statuses, now = new Date()) {
+    const midnight = new Date(now); midnight.setHours(0, 0, 0, 0);
     return this.data.bets.filter((b) => b.live && statuses.has(b.status) && new Date(b.at) >= midnight);
   }
 

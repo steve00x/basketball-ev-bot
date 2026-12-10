@@ -286,7 +286,7 @@ export class ManualBets {
     if (s.betikaLive && bal?.amount != null && this.clock() - new Date(bal.at) < 20 * 60_000 && bal.amount < total) {
       return `Your balance is ${kes(bal.amount)}, less than ${count > 1 ? 'the total stake' : 'the stake'} (${kes(total)}).`;
     }
-    const today = this.store.liveBetsToday(LIVE_STATUSES);
+    const today = this.store.liveBetsToday(LIVE_STATUSES, this.clock());
     if (today.length + count > s.betikaMaxBetsPerDay) {
       return `${count > 1 ? `${count} more bets` : 'Another bet'} would pass today's limit of ${s.betikaMaxBetsPerDay} bets (${today.length} placed; BETIKA_MAX_BETS_PER_DAY).`;
     }
@@ -577,12 +577,21 @@ export class ManualBets {
     const sports = [...new Set(running.map(sportOf).filter((x) => SPORTS[x]))];
     if (!sports.length) return [];
     this.liveCache ??= new Map();
+    // Betika's live feed can take seconds: the page gets the last listing at once and a fresh one is fetched
+    // behind it (one at a time per sport); only the very first look waits for it
+    const fetchSport = (sp) => {
+      const hit = this.liveCache.get(sp);
+      if (hit?.loading) return hit.loading;
+      const loading = this.feed.liveMatches(sp).catch(() => hit?.recs ?? [])
+        .then((recs) => { this.liveCache.set(sp, { at: +this.clock(), recs }); return recs; });
+      this.liveCache.set(sp, { ...(hit ?? { at: 0, recs: null }), loading });
+      return loading;
+    };
     const recs = (await Promise.all(sports.map(async (sp) => {
       const hit = this.liveCache.get(sp);
-      if (hit && +now - hit.at < 15_000) return hit.recs;
-      const recs = await this.feed.liveMatches(sp).catch(() => hit?.recs ?? []);
-      this.liveCache.set(sp, { at: +now, recs });
-      return recs;
+      if (hit?.recs && +now - hit.at < 15_000) return hit.recs;
+      if (hit?.recs) { fetchSport(sp); return hit.recs; }
+      return fetchSport(sp);
     }))).flat();
     return liveBoard(store.data.bets ?? [], recs, now, this.s.winningsTax?.betika ?? 0);
   }

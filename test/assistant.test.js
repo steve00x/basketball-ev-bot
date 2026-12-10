@@ -126,3 +126,18 @@ test('jarvis: every message the bot sends you is kept (last 50) for the dashboar
   assert.equal(events.length, 50);
   assert.equal(events.at(-1).text, 'm59');
 });
+
+test('jarvis small talk: answers like a person, with the bot state in it; real questions still get real answers', () => {
+  const r = answer('Jarvis, how are you?', ctx());
+  assert.equal(r.title, 'Jarvis');
+  assert.match(text(r), /(well|Very well)[\s\S]*Today we are up KES 4 on 3 bets\.[\s\S]*And you\?/);
+  assert.match(text(answer('how are you', ctx({ state: { stopped: { at: 'x' } } }))), /Resting - automatic betting is stopped/);
+  assert.equal(answer('hello', ctx()).title, 'Jarvis');
+  assert.match(text(answer('thank you', ctx())), /welcome|Any time|pleasure|Happy to help/);
+  assert.match(text(answer('who are you', ctx())), /I am Jarvis/);
+  assert.match(text(answer('good night', ctx())), /Good night\. I will keep watching/);
+  assert.match(text(answer('I am good thanks', ctx())), /What can I do for you\?/);
+  // not small talk
+  assert.match(answer('how am I doing today', ctx()).title, /^Results, today/);
+  assert.match(answer('why no bets', ctx()).title, /^Why no bets/);
+});

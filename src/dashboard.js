@@ -1,5 +1,5 @@
 // Local dashboard: http://localhost:3000 while the bot runs. Listens on 127.0.0.1 only.
-import { answer } from './assistant.js';
+import { answer, forBrain } from './assistant.js';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import os from 'node:os';
@@ -9,6 +9,7 @@ import { profitCurve, resultsSummary } from './settle.js';
 import { hedgeRows } from './hedge.js';
 import { arbBoard, marketName } from './arbs.js';
 import { events } from './notifier.js';
+import { brainConfig, think } from './brain.js';
 
 /** Live status the scan loop updates; the dashboard reads it. */
 export const botState = {
@@ -139,7 +140,7 @@ export function startDashboard({ store, s, port = 3000, log = console, state = b
     }
     if (url.pathname === '/api/state') {
       if (reload) for (const a of accts) a.store.reload();
-      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       // a hedge alert waiting for your tap (main account), shown at the top of the page
       // live bets: the games in play this account has money on (Betika live feed, cached 15 s)
       const acct = accts.find((x) => x.name === url.searchParams.get('account')) ?? accts[0];
@@ -151,15 +152,28 @@ export function startDashboard({ store, s, port = 3000, log = console, state = b
       if (reload) for (const a of accts) a.store.reload();
       let out;
       // a bet command ("bet on arsenal over 1.5") is looked up and shown for confirming; anything else is a question
-      try { out = (bets && await bets.preview(url.searchParams.get('q'))) ?? answer(url.searchParams.get('q'), { accounts: accts, state, account: url.searchParams.get('account') }); }
+      const q = url.searchParams.get('q'), ctx = { accounts: accts, state, account: url.searchParams.get('account') };
+      try {
+        out = (bets && await bets.preview(q)) ?? answer(q, ctx);
+        // a question the rules don't know: the AI brain answers, with a briefing of the bot's state to go on
+        if (brainConfig() && forBrain(q, out)) {
+          // what it knows about the bot: the briefing, plus results this week and all time
+          const known = [...answer('briefing', ctx).lines, ...['how am i doing this week', 'how am i doing overall']
+            .map((x) => answer(x, ctx)).filter((r) => /^Results/.test(r.title)).map((r) => `${r.title.replace(/ - .*/, '')}: ${r.lines.join(' ')}`)];
+          const smart = await think(q, known, { facts: out.unknown ? null : out });
+          // the AI service failed (limit, no internet): the rules' own answer is better than an error
+          if (smart && !(smart.failed && !out.unknown)) out = { ...smart, suggest: out.unknown ? smart.suggest : out.suggest };
+        }
+        else if (out.unknown) out.lines = [...out.lines.slice(0, -1), 'To let me answer anything, give me an AI brain: LLM_PROVIDER in .env (see .env.example).', 'Or try one of these:'];
+      }
       catch (e) { log.warn?.(`assistant: ${e.message}`); out = { title: 'Sorry', lines: ['Something went wrong answering that - try another question.'], suggest: [] }; }
-      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       return res.end(JSON.stringify(out));
     }
     // place a bet shown by /api/ask: POST {"confirm": "<token>"}. The token is single-use, lasts 2 minutes and is
     // only ever sent to this page, so another website can't place a bet through your browser.
     if (url.pathname === '/api/bet') {
-      const send = (code, out) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(out)); };
+      const send = (code, out) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(out)); };
       if (req.method !== 'POST' || !/^application\/json\b/i.test(req.headers['content-type'] ?? '')) return send(405, { title: 'Not allowed', lines: [] });
       if (!bets) return send(404, { title: 'Bet commands are off', lines: ['Start the bot in scan mode with Betika on.'] });
       let body = '';
@@ -273,7 +287,7 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
   <div class="chat-log" id="chatlog" aria-live="polite"></div>
   <form class="chat-form" id="chatform" autocomplete="off"><input id="chatq" maxlength="300" placeholder="e.g. Why no bets? or: bet on arsenal over 1.5 for 100" aria-label="Your question"><button type="submit">Ask</button></form>
   <div class="chips" id="chips"></div>
-  <div class="note">Answers come from your bet log, settings and the bot's live state, on this PC - no AI, nothing sent anywhere. The voice is your computer's own; Talk and Always listen use your browser's speech recognition, which sends what the microphone hears to Google (Chrome) or Microsoft (Edge) to turn it into text - with Always listen on, that is everything said near this PC while the page is open. It can't change settings. A command starting with &quot;bet&quot; (e.g. bet on arsenal over 1.5 for 100) is looked up on Betika and placed on your main account only after you press Place bet, within your daily limits; the scan carries on as normal.</div>
+  <div class="note">Answers about the bot come from your bet log, settings and the bot's live state, worked out on this PC. Anything else is answered by an AI model only if you set one up in .env (LLM_PROVIDER): that question, the last few lines of the chat and a short summary of the bot (today's results, open bets, balance) are then sent to that service - with Ollama they stay on this PC. The voice is your computer's own; Talk and Always listen use your browser's speech recognition, which sends what the microphone hears to Google (Chrome) or Microsoft (Edge) to turn it into text - with Always listen on, that is everything said near this PC while the page is open. It can't change settings. A command starting with &quot;bet&quot; (e.g. bet on arsenal over 1.5 for 100) is looked up on Betika and placed on your main account only after you press Place bet, within your daily limits; the scan carries on as normal.</div>
 </section>
 <section class="card">
   <div class="chart-head">
@@ -332,15 +346,17 @@ async function ask(q) {
   const log = $('chatlog'); log.append(el('div', q, 'msg me')); $('chatq').value = '';
   // "Jarvis, bet on ..." works like "bet on ..."; the name alone asks for a briefing
   const asked = q.replace(/^(hey |hi |ok |okay )?jarvis[ ,.!?:-]*/i, '') || 'briefing';
+  const wait = el('div', 'Thinking...', 'msg bot muted'); log.append(wait); log.scrollTop = log.scrollHeight;
   let r; try { r = await (await fetch('/api/ask?account=' + encodeURIComponent(account) + '&q=' + encodeURIComponent(asked), { cache: 'no-store' })).json(); }
   catch { r = { title: 'Bot not reachable', lines: ['Is the bot running?'], suggest: [] }; }
+  wait.remove();
   const m = el('div', null, 'msg bot'); m.append(el('div', r.title, 'tt'));
   for (const line of r.lines || []) m.append(el('p', line));
   if (r.confirm) m.append(betButtons(r));
   log.append(m); while (log.children.length > 40) log.firstChild.remove();
   log.scrollTop = log.scrollHeight;
   if (r.suggest && r.suggest.length) chips(r.suggest);
-  jsay([r.title].concat((r.lines || []).slice(0, 6)).join('. ') + (r.confirm ? '. Say confirm to place it, or cancel.' : ''));
+  jsay((r.title === 'Jarvis' ? [] : [r.title]).concat((r.lines || []).slice(0, 6)).join('. ') + (r.confirm ? '. Say confirm to place it, or cancel.' : ''));
 }
 // a bet command's preview: Place bet / Cancel. Each preview can be placed once; the buttons go away after a click.
 function betButtons(r) {
@@ -353,7 +369,7 @@ function betButtons(r) {
     go.disabled = no.disabled = true; go.textContent = 'Placing...';
     let out;
     try {
-      const res = await fetch('/api/bet', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: r.confirm }) });
+      const res = await fetch('/api/bet', { method: 'POST', headers: { 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify({ confirm: r.confirm }) });
       out = await res.json();
     } catch { out = { title: 'Bot not reachable', lines: ['Check My Bets on Betika before trying again.'] }; }
     const done = el('div', null, 'bet-result ' + (out.status === 'placed' ? 'pos' : ['dry_run', 'started', 'stopped'].includes(out.status) ? '' : 'neg'));
@@ -496,7 +512,7 @@ $('ctl').addEventListener('click', async () => {
     if (!r.confirm) { alert(r.title + '\\n\\n' + (r.lines || []).join('\\n')); return; }
     if (!confirm(r.title + '\\n\\n' + (r.lines || []).join('\\n\\n'))) return;
     btn.textContent = action === 'stop' ? 'Stopping...' : 'Starting...';
-    const out = await (await fetch('/api/bet', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: r.confirm }) })).json();
+    const out = await (await fetch('/api/bet', { method: 'POST', headers: { 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify({ confirm: r.confirm }) })).json();
     if (!['stopped', 'started'].includes(out.status)) alert(out.title + '\\n\\n' + (out.lines || []).join('\\n'));
   } catch { alert('Bot not reachable - is it running?'); }
   finally { btn.disabled = false; btn.textContent = label; await refresh(); }

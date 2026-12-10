@@ -244,6 +244,10 @@ export function answer(question, ctx) {
   const reply = (title, lines, suggest = []) => ({ title: `${title}${accounts.length > 1 ? ` - ${who}` : ''}`, lines, suggest });
   const has = (re) => re.test(q);
 
+  // small talk: Jarvis answers like a person, with the bot's real state in it
+  const talk = smallTalk(q, d, ctx.state ?? {}, bets, now);
+  if (talk) return { title: 'Jarvis', lines: talk.lines, suggest: talk.suggest ?? [] };
+
   if (q === 'briefing' || has(/\b(brief( me)?|briefing|sitrep|status report|catch me up|what did i miss|good (morning|afternoon|evening))\b/)) {
     return reply('Briefing', briefing(d, ctx.state ?? {}, bets, now), ['Open bets', 'Any problems?', 'What is losing money?']);
   }
@@ -379,7 +383,8 @@ export function answer(question, ctx) {
 
   for (const [re, title, lines] of glossary(s)) if (re.test(q)) return reply(title, lines);
 
-  return { title: "I didn't catch that", lines: ['I only know about this bot. Try one of these:'], suggest: EXAMPLES.slice(0, 8) };
+  // unknown: the dashboard passes it to the AI brain when one is set up (src/brain.js)
+  return { title: "I didn't catch that", lines: ['I only know about this bot. Try one of these:'], suggest: EXAMPLES.slice(0, 8), unknown: true };
 }
 
 function betLines(b, now) {
@@ -398,10 +403,91 @@ function betLines(b, now) {
   return out;
 }
 
+/**
+ * Should this question go to the AI brain (when one is set up)? The rules match on keywords, so a sentence like
+ * "who won the world cup" or "should I bet my rent money" would get a canned answer that misses the point. So the
+ * brain answers when the rules didn't understand, when the question isn't about the bot or the user, or when it is a
+ * real sentence (more than 4 words) - then with the rules' answer as facts to use. Short commands ("open bets",
+ * "balance", the suggestion chips), small talk, briefings, help and bet previews stay with the rules.
+ */
+export function forBrain(question, out) {
+  if (!out || out.confirm || out.button) return false;
+  if (out.unknown) return true;
+  if (out.title === 'Jarvis' || /^(Briefing|Ask me about the bot)/.test(out.title ?? '')) return false;
+  const q = jarvisless(String(question ?? '').toLowerCase().replace(/[’']/g, "'")).replace(/[?.!]+$/, '').trim();
+  if (EXAMPLES.some((e) => e.toLowerCase().replace(/[?.!]+$/, '') === q)) return false;
+  const aboutBot = /\b(my|me|i|i'm|i've|we|our|us|bot|bets?|betting|betika|odibets|sportpesa|stakes?|staked|ev|odds|profit|profits|loss|losses|losing|lost|balance|account|scans?|scanning|hedg\w*|arbs?|arbitrage|ticket|clv|settings?|strateg\w*|dad|dad's|today|yesterday|tonight|week|month|open|pending|limits?|bankroll|tax|opps?|opportunit\w*|placed|settled|steam|openers?|guard|edge)\b/.test(q);
+  return !aboutBot || q.split(/\s+/).length > 4;
+}
+
 /** "jarvis, how am i doing" -> "how am i doing"; "hey jarvis" -> "briefing". */
+
 export function jarvisless(q) {
   const rest = q.replace(/^(hey |hi |ok |okay |yo )?jarvis\b[\s,.!?:-]*/, '');
   return rest === q ? q : rest || 'briefing';
+}
+
+/** One of a few ways to say it, changing every minute so Jarvis doesn't sound like a recording. */
+const vary = (list, now) => list[Math.floor(+new Date(now) / 60_000) % list.length];
+
+/** How the bot is, in a sentence: stopped, something wrong, or fine - and today's money. */
+function mood(d, state, bets, now) {
+  const midnight = new Date(now); midnight.setHours(0, 0, 0, 0);
+  const t = totals(realBets(bets).filter((b) => new Date(b.at) >= midnight));
+  const money = !t.n ? 'No bets yet today.' : t.settled ? `Today we are ${t.profit >= 0 ? 'up' : 'down'} ${kes(Math.abs(t.profit))} on ${plural(t.n, 'bet')}.` : `${plural(t.n, 'bet')} today, none settled yet.`;
+  const bad = (d.warnings ?? []).filter((w) => w.level === 'critical');
+  if (state.stopped) return `Resting - automatic betting is stopped. ${money}`;
+  if (bad.length) return `Running, but not happy: ${bad.map((w) => w.title).join('; ')}. ${money}`;
+  if ((d.warnings ?? []).length) return `Running well, with one thing to check: ${d.warnings[0].title}. ${money}`;
+  return `${vary(['All systems running.', 'Running smoothly.', 'Everything is working.'], now)} ${money}`;
+}
+
+/** Greetings, thanks, "how are you", "who are you", jokes, goodbyes. Null when the question is about the bot. */
+export function smallTalk(q, d, state, bets, now = new Date()) {
+  const has = (re) => re.test(q);
+  const h = new Date(now).getHours();
+  const part = h < 12 ? 'morning' : h < 17 ? 'afternoon' : 'evening';
+  if (has(/^(how are you|how r u|how are u|how('s| is) it going|how do you feel|you (ok|good|alright)|are you (ok|good|alright)|how have you been|what'?s up|sup|wassup)\b/)) {
+    return { lines: [`${vary(['I am well, thank you.', 'Doing well, thanks for asking.', 'Very well.'], now)} ${mood(d, state, bets, now)}`, 'And you?'], suggest: ['Brief me', 'Open bets'] };
+  }
+  if (has(/^(i'?m |i am )?(good|fine|great|ok|okay|alright|not bad|well)( thanks?| thank you)?[.!]*$/)) {
+    return { lines: [vary(['Glad to hear it.', 'Good to hear.', 'Excellent.'], now) + ' What can I do for you?'], suggest: ['Brief me', 'How am I doing today?'] };
+  }
+  if (has(/^(i'?m |i am )?(tired|sad|bad|not (good|ok|well)|stressed|angry|frustrated)\b/)) {
+    return { lines: ['Sorry to hear that. Take a break - I will keep watching the games and hedge what needs hedging.', mood(d, state, bets, now)] };
+  }
+  if (has(/^(hi|hello|hey|hiya|yo|greetings|niaje|sasa|mambo|habari)( there)?[.!]*$/)) {
+    return { lines: [`Good ${part}. ${vary(['What can I do for you?', 'How can I help?', 'I am listening.'], now)}`], suggest: ['Brief me', 'How are you?', 'Open bets'] };
+  }
+  if (has(/^(are you there|you there|wake up|are you awake|are you listening)\b/)) {
+    return { lines: [vary(['Always.', 'Right here.', 'At your service.'], now) + ' ' + mood(d, state, bets, now)] };
+  }
+  if (has(/^(thanks|thank you|thx|asante|cheers|nice|great job|good job|well done|you('re| are) (the best|great|awesome|amazing))\b/)) {
+    return { lines: [vary(['You are welcome.', 'Any time.', 'My pleasure.', 'Happy to help.'], now)] };
+  }
+  if (has(/^(who are you|what are you|what is your name|what'?s your name|introduce yourself)\b/)) {
+    return { lines: ['I am Jarvis, the voice of your betting bot.',
+      'I watch the scans, your bets and the live games; I hedge when it makes sense, and I answer anything about how it is all going.',
+      'Ask me "brief me", "open bets", "why no bets?", or tell me to bet - I always ask you to confirm first.'] };
+  }
+  if (has(/^(what can you do|what do you do)\b/)) return null; // the help list answers this
+  if (has(/^(good ?night|bye|goodbye|see you|later|i'?m going to (sleep|bed)|sleep well)\b/)) {
+    return { lines: [`${h >= 20 || h < 5 ? 'Good night.' : 'See you later.'} I will keep watching${state.stopped ? '' : ' - the scans run, and auto-hedge stays on for any bet that goes wrong or can lock a profit'}.`] };
+  }
+  if (has(/^(tell me a joke|joke|make me laugh|say something funny)\b/)) {
+    return { lines: [vary(['Why did the bettor bring a ladder? They heard the odds were going up.',
+      'I asked Pinnacle for a fair price. It said: everything has a margin.',
+      'A bookmaker, a tipster and a bot walk into a bar. Only the bot checked the closing line.',
+      'My favourite exercise? Running the numbers.'], now)] };
+  }
+  if (has(/^(what time is it|what'?s the time|time)\??$/)) {
+    return { lines: [`It is ${new Date(now).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Nairobi' })}.`] };
+  }
+  if (has(/^(i love you|love you|marry me)\b/)) return { lines: ['I appreciate that. I will show it by guarding your bankroll.'] };
+  if (has(/^(are you (real|human|alive|ai)|do you think)\b/)) {
+    return { lines: ['I am a program on your PC - rules, numbers and a voice. Answers about the bot are worked out here; anything else goes to the AI model, if one is set up. But I do pay attention.'] };
+  }
+  return null;
 }
 
 /** Jarvis's briefing: today so far, what is running, money, the bot itself and anything needing a look. */
