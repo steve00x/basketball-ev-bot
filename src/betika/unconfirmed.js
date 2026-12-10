@@ -3,6 +3,8 @@
 // they get Betika's ticket and, from then on, its real status and payout. Not there, although My Bets covers that
 // time: Betika never took them - 'not_placed'. Read-only towards Betika; it only corrects our own bet log.
 
+import { applyHistory, matchHistory } from './history.js';
+
 const ODDS_KEYS = /^(total_odd|total_odds|odds|odd|odd_value|total_odd_value|bet_odds)$/i;
 const TIME_KEYS = /^(created|created_at|create_date|date_created|bet_date|placed_at|placed_on|date|time|created_time|bet_time)$/i;
 const STAKE_KEYS = /^(bet_amount|stake|amount|stake_amount)$/i;
@@ -128,4 +130,31 @@ export function settleUnconfirmed(bets, items, { now = new Date(), markMissing =
     }
   }
   return { confirmed, notPlaced, stakeTrusted };
+}
+
+const DONE = ['won', 'lost', 'void'];
+
+/** Placed bets Betika hasn't settled yet, from minAge after placing up to 3 days. */
+export function openBets(bets, { now = new Date(), minAge = 20 * 60_000 } = {}) {
+  return bets.filter((b) => b.live && b.status === 'placed' && b.betId && !DONE.includes(b.betikaStatus)
+    && +now - new Date(b.at) > minAge && +now - new Date(b.at) < 3 * 86_400_000);
+}
+
+/**
+ * The per-minute look at My Bets (recent bets only): confirms "being processed" bets and records Betika's
+ * result for open bets as soon as they're settled. Returns { confirmed, updated, settled: [bets just settled] }.
+ */
+export function quickCheck(bets, bodies, { now = new Date() } = {}) {
+  const { confirmed } = settleUnconfirmed(bets, historyBets(bodies), { now, markMissing: false });
+  const open = bets.filter((b) => b.live && b.status === 'placed' && b.betId && !DONE.includes(b.betikaStatus));
+  const found = matchHistory(bodies, open.map((b) => ({ short: b.betId, long: b.betIdLong })));
+  const updated = applyHistory(bets, found, now);
+  return { confirmed, updated, settled: open.filter((b) => DONE.includes(b.betikaStatus)) };
+}
+
+/** "Result: Lakers (Lakers vs Celtics) won - +KES 85" */
+export function resultLine(b) {
+  const p = b.betikaProfit ?? 0;
+  const money = b.betikaStatus === 'void' ? 'stake back' : `${p >= 0 ? '+' : '-'}KES ${Math.abs(Math.round(p))}`;
+  return `Result: ${b.selection ?? 'bet'}${b.matchup ? ` (${b.matchup})` : ''} ${b.betikaStatus} - ${money}`;
 }

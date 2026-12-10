@@ -8,7 +8,7 @@ import { BetikaExecutor, MultiExecutor } from '../src/betika/executor.js';
 import { DemoBetikaFeed, DemoBetikaPlacer, activeKeysFor, bookPlan, fetchEvents, fetchLiveEvents, loadDemoEvents, marketsFor, nextScanPlan, resolveKeys, runCycle } from '../src/bot.js';
 import { SPORTS, sportGroup } from '../src/sports.js';
 import { SettingsError, accountSettings, parseNumber, settingsFromEnv, validateSettings } from '../src/config.js';
-import { Notifier } from '../src/notifier.js';
+import { Notifier, recordEvent } from '../src/notifier.js';
 import { TelegramChat, reportMinute } from '../src/telegram.js';
 import { OddsAPI, OddsAPIError } from '../src/oddsApi.js';
 import { Store, acquireLock } from '../src/store.js';
@@ -26,7 +26,7 @@ import { OdiBetsClient, OdiBetsSite, attachOdiBets, odibetsPickFor } from '../sr
 import { attachBetikaOdds } from '../src/betika/odds.js';
 import { settlePending } from '../src/settle.js';
 import { applyHistory, historyShape, matchHistory, statusWords } from '../src/betika/history.js';
-import { historyBets, settleUnconfirmed } from '../src/betika/unconfirmed.js';
+import { historyBets, openBets, quickCheck, resultLine, settleUnconfirmed } from '../src/betika/unconfirmed.js';
 import { backupStores } from '../src/backup.js';
 import { OddsPapi, OddsPapiError, mergeEvents, summarizeAccount } from '../src/oddsPapi.js';
 import { teamSimilarity } from '../src/teamMatch.js';
@@ -308,8 +308,9 @@ async function scan() {
     const backup = () => { const n = backupStores(accounts.map((a) => a.s?.storePath ?? a.store?.path).filter(Boolean), { log }); if (n) log.info(`backup: ${n} bet log${n > 1 ? 's' : ''} copied to backups/`); };
     backup();
     setInterval(backup, 6 * 3_600_000).unref();
-    // bets Betika answered "being processed": looked up in My Bets every minute (from Node, not the browser), so
-    // they're confirmed - and auto-hedge can protect them - within minutes instead of at the hourly check
+    // every minute (from Node, not the browser) a look at recent My Bets: "being processed" bets are confirmed - so
+    // auto-hedge can protect them - and open bets get Betika's result within minutes instead of at the hourly check,
+    // so the stop-loss, the daily figures and Jarvis react straight away
     let confirming = false;
     setInterval(async () => {
       if (confirming || stopping) return;
@@ -319,14 +320,20 @@ async function scan() {
           if (!a.client?.recentHistory || !a.s.betikaLive) continue;
           const age = (b) => Date.now() - new Date(b.at);
           const fresh = a.store.data.bets.filter((b) => b.live && !b.betId && b.status === 'unknown' && age(b) > 45_000 && age(b) < 6 * 3_600_000);
-          if (!fresh.length) continue;
+          if (!fresh.length && !openBets(a.store.data.bets).length) continue;
           const bodies = await a.client.recentHistory().catch(() => null);
           if (!bodies) continue;
           // only "found"; "never placed" needs the full history (the hourly check)
-          const r = settleUnconfirmed(a.store.data.bets, historyBets(bodies), { markMissing: false });
-          if (r.confirmed) { a.store.save(); a.log.info(`betika: ${r.confirmed} "being processed" bet${r.confirmed > 1 ? 's' : ''} confirmed in My Bets`); }
+          const r = quickCheck(a.store.data.bets, bodies);
+          if (r.confirmed || r.updated) a.store.save();
+          if (r.confirmed) a.log.info(`betika: ${r.confirmed} "being processed" bet${r.confirmed > 1 ? 's' : ''} confirmed in My Bets`);
+          for (const b of r.settled) {
+            const line = (a.name === 'main' ? '' : `[${a.name}] `) + resultLine(b);
+            a.log.info(`betika: ${line}`);
+            recordEvent(line); // dashboard / Jarvis only - Telegram still gets the hourly summary
+          }
         }
-      } catch (e) { log.warn(`quick confirm: ${e.message}`); } finally { confirming = false; }
+      } catch (e) { log.warn(`quick check: ${e.message}`); } finally { confirming = false; }
     }, 60_000).unref();
     // strategy guard: re-judged at start-up and after each hourly settle
     const judge = () => {
