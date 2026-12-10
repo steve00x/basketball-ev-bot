@@ -9,7 +9,7 @@ import { profitCurve, resultsSummary } from './settle.js';
 import { hedgeRows } from './hedge.js';
 import { arbBoard, marketName } from './arbs.js';
 import { events } from './notifier.js';
-import { brainConfig, think } from './brain.js';
+import { brainConfig, speak, think } from './brain.js';
 
 /** Live status the scan loop updates; the dashboard reads it. */
 export const botState = {
@@ -147,6 +147,13 @@ export function startDashboard({ store, s, port = 3000, log = console, state = b
       const liveBets = bets?.liveBoard ? await bets.liveBoard(acct.store).catch(() => []) : [];
       // events: what the bot last told you (Telegram), for Jarvis to show and read out
       return res.end(JSON.stringify({ ...accountData(accts, url.searchParams.get('account'), state), hedgeAlert: bets?.currentAlert?.() ?? null, liveBets, events: events.slice(-20) }));
+    }
+    // Jarvis's natural voice: ?t=<a sentence> -> WAV; 204 + x-voice-off: <why> when only the browser's voice is available
+    if (url.pathname === '/api/speak') {
+      const r = await speak(url.searchParams.get('t'));
+      if (r.audio) { res.writeHead(200, { 'content-type': 'audio/wav', 'cache-control': 'no-store' }); return res.end(r.audio); }
+      res.writeHead(204, { 'x-voice-off': encodeURIComponent(r.error ?? 'off'), 'cache-control': 'no-store' });
+      return res.end();
     }
     if (url.pathname === '/api/ask') {
       if (reload) for (const a of accts) a.store.reload();
@@ -287,7 +294,7 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
   <div class="chat-log" id="chatlog" aria-live="polite"></div>
   <form class="chat-form" id="chatform" autocomplete="off"><input id="chatq" maxlength="300" placeholder="e.g. Why no bets? or: bet on arsenal over 1.5 for 100" aria-label="Your question"><button type="submit">Ask</button></form>
   <div class="chips" id="chips"></div>
-  <div class="note">Answers about the bot come from your bet log, settings and the bot's live state, worked out on this PC. Anything else is answered by an AI model only if you set one up in .env (LLM_PROVIDER): that question, the last few lines of the chat and a short summary of the bot (today's results, open bets, balance) are then sent to that service - with Ollama they stay on this PC. The voice is your computer's own; Talk and Always listen use your browser's speech recognition, which sends what the microphone hears to Google (Chrome) or Microsoft (Edge) to turn it into text - with Always listen on, that is everything said near this PC while the page is open. It can't change settings. A command starting with &quot;bet&quot; (e.g. bet on arsenal over 1.5 for 100) is looked up on Betika and placed on your main account only after you press Place bet, within your daily limits; the scan carries on as normal.</div>
+  <div class="note">Answers about the bot come from your bet log, settings and the bot's live state, worked out on this PC. Anything else is answered by an AI model only if you set one up in .env (LLM_PROVIDER): that question, the last few lines of the chat and a short summary of the bot (today's results, open bets, balance) are then sent to that service - with Ollama they stay on this PC. The voice: with Groq set up, what Jarvis says (only that) is sent to Groq to be spoken in a natural voice; otherwise it is your browser's own (TTS=browser in .env keeps it that way). Talk and Always listen use your browser's speech recognition, which sends what the microphone hears to Google (Chrome) or Microsoft (Edge) to turn it into text - with Always listen on, that is everything said near this PC while the page is open. It can't change settings. A command starting with &quot;bet&quot; (e.g. bet on arsenal over 1.5 for 100) is looked up on Betika and placed on your main account only after you press Place bet, within your daily limits; the scan carries on as normal.</div>
 </section>
 <section class="card">
   <div class="chart-head">
@@ -387,33 +394,87 @@ $('chatform').addEventListener('submit', (e) => { e.preventDefault(); ask($('cha
 // ---- Jarvis: speaks replies and the bot's news (bets, hedges, arbs, halts) and takes spoken questions and commands.
 // Free and in the browser: the voice is the computer's own; listening uses the browser's speech recognition
 // (Chrome / Edge send the audio to Google / Microsoft to turn it into text). Bets still need "confirm" or the button.
+// The voice: natural speech from the AI service when it has one (only the words Jarvis says are sent), else the
+// browser's best voice.
 let pendingBet = null, pendingAt = 0, jSpokeAt = 0, lastEvent = null, voiceOn = false, voiceReady = false;
 try { voiceOn = localStorage.getItem('evbot-voice') === '1'; } catch {}
 $('jvoice').checked = voiceOn;
 function sayable(t) {
   return String(t).replace(/[+]KES ([0-9][0-9.,]*)/g, 'plus $1 shillings').replace(/-KES ([0-9][0-9.,]*)/g, 'minus $1 shillings')
     .replace(/KES ([0-9][0-9.,]*)/g, '$1 shillings').replace(/ @ /g, ' at ').replace(/[+]([0-9])/g, 'plus $1')
-    .replace(/[\\u{1F300}-\\u{1FAFF}\\u{2600}-\\u{27BF}]/gu, '').replace(/[_*#]/g, ' ');
+    .replace(/([0-9])%/g, '$1 percent').replace(/\\bEV\\b/g, 'E V').replace(/\\bCLV\\b/g, 'C L V').replace(/\\bROI\\b/g, 'R O I')
+    .replace(/\\bvs\\.? /gi, 'versus ').replace(/ - /g, ', ')
+    .replace(/[\\u{1F300}-\\u{1FAFF}\\u{2600}-\\u{27BF}]/gu, '').replace(/[_*#]/g, ' ').replace(/\\s+/g, ' ').trim();
 }
+// short pieces, a sentence or two each: the first starts playing quickly and the voice pauses where a person would
+function sentences(t) {
+  const out = [];
+  for (const s of t.split(/(?<=[.!?])\\s+/)) {
+    if (out.length > 1 && (out[out.length - 1] + ' ' + s).length <= 200) out[out.length - 1] += ' ' + s; else out.push(s);
+  }
+  return out.filter(Boolean);
+}
+// the browser's own voice, when the natural one isn't available: the best-sounding one it has (Edge's "Natural"
+// voices are by far the best; then Google UK English Male), a sentence at a time, a touch slower and deeper
 function pickVoice() {
   const vs = window.speechSynthesis ? speechSynthesis.getVoices() : [];
   const en = vs.filter((v) => /^en/i.test(v.lang));
-  return en.find((v) => /en-GB/i.test(v.lang) && /(male|george|ryan|daniel|thomas|arthur)/i.test(v.name) && !/female/i.test(v.name))
-    || en.find((v) => /en-GB/i.test(v.lang)) || en[0] || null;
+  const male = (v) => /(ryan|thomas|george|daniel|arthur|oliver|guy|christopher|eric|andrew|brian|william|male)/i.test(v.name) && !/female/i.test(v.name);
+  const natural = (v) => /natural|online|neural/i.test(v.name);
+  const gb = (v) => /en-GB/i.test(v.lang);
+  return en.find((v) => natural(v) && gb(v) && male(v)) || en.find((v) => natural(v) && gb(v)) || en.find((v) => natural(v) && male(v))
+    || en.find((v) => /Google UK English Male/i.test(v.name)) || en.find((v) => gb(v) && male(v)) || en.find(gb) || en[0] || null;
 }
-function jsay(text) {
-  if (!voiceOn || !window.speechSynthesis || !text) return;
-  const u = new SpeechSynthesisUtterance(sayable(text).slice(0, 600));
-  const v = pickVoice(); if (v) { u.voice = v; u.lang = v.lang; }
-  u.rate = 1.02; u.onend = () => { jSpokeAt = Date.now(); };
-  speechSynthesis.speak(u);
+function browserSay(text) {
+  if (!window.speechSynthesis) return;
+  const v = pickVoice(), parts = sentences(text);
+  parts.forEach((p, i) => {
+    const u = new SpeechSynthesisUtterance(p); if (v) { u.voice = v; u.lang = v.lang; }
+    u.rate = v && /natural|online|neural/i.test(v.name) ? 1 : 0.96; u.pitch = 0.92;
+    if (i === parts.length - 1) u.onend = () => { jSpokeAt = Date.now(); };
+    speechSynthesis.speak(u);
+  });
+}
+// the natural voice: the bot turns each piece into speech (Groq's Orpheus) while the previous one plays
+let natural = true, naturalRetry = 0, jAudio = null, jBusy = false, jGen = 0;
+function jSpeaking() { return jBusy || !!(window.speechSynthesis && speechSynthesis.speaking); }
+function jstop() { jGen++; jBusy = false; if (jAudio) { jAudio.pause(); jAudio = null; } if (window.speechSynthesis) speechSynthesis.cancel(); }
+async function clip(t) {
+  try {
+    const r = await fetch('/api/speak?t=' + encodeURIComponent(t), { cache: 'no-store' });
+    if (r.status === 200) return URL.createObjectURL(await r.blob());
+    natural = false; naturalRetry = Date.now() + 600000;
+    const why = decodeURIComponent(r.headers.get('x-voice-off') || '');
+    if (why && why !== 'off') console.info('Jarvis: natural voice unavailable (' + why + ') - using the browser voice');
+  } catch {}
+  return null;
+}
+async function jsay(text) {
+  if (!voiceOn || !text) return;
+  jstop(); const gen = jGen;
+  const parts = sentences(sayable(text).slice(0, 700));
+  if (!parts.length) return;
+  if (!natural && Date.now() > naturalRetry) natural = true;
+  if (!natural) return browserSay(parts.join(' '));
+  jBusy = true;
+  let next = clip(parts[0]);
+  for (let i = 0; i < parts.length; i++) {
+    const url = await next;
+    if (gen !== jGen) { if (url) URL.revokeObjectURL(url); return; }
+    if (!url) { jBusy = false; return browserSay(parts.slice(i).join(' ')); }
+    next = i + 1 < parts.length ? clip(parts[i + 1]) : null;
+    await new Promise((done) => { jAudio = new Audio(url); jAudio.onended = done; jAudio.onerror = done; jAudio.play().catch(done); });
+    URL.revokeObjectURL(url);
+    if (gen !== jGen) return;
+  }
+  jAudio = null; jBusy = false; jSpokeAt = Date.now();
 }
 // browsers only let a page speak after a click on it: the first click wakes the voice
 document.addEventListener('click', () => { if (voiceOn && !voiceReady && window.speechSynthesis) { voiceReady = true; speechSynthesis.cancel(); } }, { once: false });
 $('jvoice').addEventListener('change', () => {
   voiceOn = $('jvoice').checked; voiceReady = true;
   try { localStorage.setItem('evbot-voice', voiceOn ? '1' : '0'); } catch {}
-  if (voiceOn) jsay('Jarvis online. I will read out replies and anything the bot reports.'); else if (window.speechSynthesis) speechSynthesis.cancel();
+  if (voiceOn) jsay('Jarvis online. I will read out replies and anything the bot reports.'); else jstop();
 });
 $('jbrief').addEventListener('click', () => ask('briefing'));
 // the bot's news: every message it sends you (Telegram) since the page opened, shown here and read out
@@ -448,7 +509,7 @@ function jarvisEvents(list) {
   function handle(said, needName) {
     said = String(said || '').trim(); if (!said) return;
     // never react to its own voice
-    if ((window.speechSynthesis && speechSynthesis.speaking) || Date.now() - jSpokeAt < 800) return;
+    if (jSpeaking() || Date.now() - jSpokeAt < 800) return;
     const lower = said.toLowerCase();
     const m = NAME.exec(lower);
     const live = pendingBet && pendingBet.go.isConnected && !pendingBet.go.disabled;
@@ -490,7 +551,7 @@ function jarvisEvents(list) {
   mic.addEventListener('click', () => {
     if (wake && rec) { awaitUntil = Date.now() + 8000; status('Yes? Listening for your question...'); jsay('Yes?'); return; }
     if (rec) { rec.stop(); return; }
-    if (window.speechSynthesis) speechSynthesis.cancel();
+    jstop();
     listen('once');
   });
   $('jwake').addEventListener('change', () => {

@@ -66,3 +66,24 @@ test('the rules\' answer goes along as facts', async () => {
   assert.match(sys, /RULES FOUND[\s\S]*Results, all time: Profit \+KES 35\.2\./);
   forget();
 });
+
+test('voice: speech comes back as audio, cached; a refusal rests the voice and says why', async () => {
+  const { speak, voiceReset } = await import('../src/brain.js');
+  voiceReset();
+  const vcfg = { url: 'https://llm.test/v1', key: 'k', model: 'tts', voice: 'troy' };
+  let calls = 0, sent;
+  const ok = async (url, opts) => { calls++; sent = { url, ...JSON.parse(opts.body) }; return { ok: true, status: 200, arrayBuffer: async () => new Uint8Array([82, 73, 70, 70]).buffer }; };
+  const a = await speak('Good evening.', { cfg: vcfg, fetchFn: ok });
+  assert.equal(a.audio.toString(), 'RIFF');
+  assert.equal(sent.url, 'https://llm.test/v1/audio/speech');
+  assert.deepEqual([sent.model, sent.voice, sent.input], ['tts', 'troy', 'Good evening.']);
+  await speak('Good evening.', { cfg: vcfg, fetchFn: ok });
+  assert.equal(calls, 1);
+  voiceReset();
+  const terms = async () => ({ ok: false, status: 400, text: async () => '{"error":{"message":"requires terms acceptance"}}' });
+  assert.match((await speak('Hello.', { cfg: vcfg, fetchFn: terms, now: 0 })).error, /terms/);
+  assert.match((await speak('Hello again.', { cfg: vcfg, fetchFn: ok, now: 1000 })).error, /terms/); // resting, no call
+  assert.ok((await speak('Hello again.', { cfg: vcfg, fetchFn: ok, now: 11 * 60_000 })).audio);
+  assert.equal((await speak('x', { cfg: null })).error, 'off');
+  voiceReset();
+});

@@ -97,3 +97,50 @@ export async function think(question, stateLines = [], { cfg = brainConfig(), fe
 }
 
 const said = (line) => ({ title: 'Jarvis', lines: [line], suggest: ['Brief me', 'Help'], ai: true, failed: true });
+
+// ---- Jarvis's voice: natural speech from the AI service (Groq's Orpheus), instead of the browser's robotic one.
+// On when the brain uses Groq (same key), unless TTS=browser. TTS_VOICE / TTS_MODEL choose another voice / model.
+// Only the words Jarvis says are sent. The page falls back to the browser's voice whenever this isn't available.
+const clips = new Map(); // text -> wav Buffer: "Yes?" and repeated news don't cost a call each time
+let ttsDownUntil = 0, ttsWhy = '';
+
+export function voiceConfig() {
+  const cfg = brainConfig();
+  if (!cfg || env('TTS') === 'browser' || env('TTS') === 'off') return null;
+  if (!/groq\.com/.test(cfg.url) && !env('TTS_MODEL')) return null;
+  return { url: cfg.url, key: cfg.key, model: env('TTS_MODEL') || 'canopylabs/orpheus-v1-english', voice: env('TTS_VOICE') || 'daniel' };
+}
+
+/** One sentence (or a few) as WAV audio, or { error } - the page then uses the browser's voice. */
+export async function speak(text, { cfg = voiceConfig(), fetchFn = fetch, now = Date.now() } = {}) {
+  const t = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 400);
+  if (!cfg) return { error: 'off' };
+  if (!t) return { error: 'empty' };
+  if (now < ttsDownUntil) return { error: ttsWhy };
+  if (clips.has(t)) return { audio: clips.get(t) };
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 15_000);
+  try {
+    const res = await fetchFn(`${cfg.url}/audio/speech`, {
+      method: 'POST', signal: ctl.signal,
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.key}` },
+      body: JSON.stringify({ model: cfg.model, voice: cfg.voice, input: t, response_format: 'wav' }),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      // terms not accepted, unknown voice, out of free allowance: rest a while rather than fail on every sentence
+      ttsWhy = /terms/i.test(body) ? 'accept the voice model\'s terms on console.groq.com' : `voice service ${res.status}: ${body.slice(0, 160)}`;
+      ttsDownUntil = now + (res.status === 429 ? 60_000 : 10 * 60_000);
+      return { error: ttsWhy };
+    }
+    const audio = Buffer.from(await res.arrayBuffer());
+    clips.set(t, audio);
+    while (clips.size > 40) clips.delete(clips.keys().next().value);
+    return { audio };
+  } catch (e) {
+    return { error: e.name === 'AbortError' ? 'voice service too slow' : 'voice service unreachable' };
+  } finally { clearTimeout(timer); }
+}
+
+/** Forget a voice failure (tests). */
+export function voiceReset() { ttsDownUntil = 0; ttsWhy = ''; clips.clear(); }
