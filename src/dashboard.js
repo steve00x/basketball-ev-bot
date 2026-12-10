@@ -227,10 +227,13 @@ export function startDashboard({ store, s, port = 3000, log = console, state = b
 const PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>EV Bot Dashboard</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('evbot-theme')==='light'?'light':'dark'}catch{document.documentElement.dataset.theme='dark'}</script>
 <style>
-:root{--s1:#2a78d6;--s2:#eb6834;--grid:#eef0f3;--bg:#f6f7f9;--card:#fff;--ink:#16181d;--mut:#667085;--line:#e4e7ec;--ok:#067647;--okbg:#ecfdf3;--warn:#b54708;--warnbg:#fffaeb;--bad:#b42318;--badbg:#fef3f2;--acc:#3538cd;--accbg:#eef4ff}
-@media (prefers-color-scheme:dark){:root{--s1:#3987e5;--s2:#d95926;--grid:#222733;--bg:#0f1115;--card:#171a21;--ink:#e6e8ec;--mut:#98a2b3;--line:#2a2f3a;--ok:#47cd89;--okbg:#0c2a1c;--warn:#fdb022;--warnbg:#2b1e06;--bad:#f97066;--badbg:#2d1210;--acc:#8098f9;--accbg:#161b33}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+:root,:root[data-theme=dark]{--s1:#e6c987;--s2:#5b9cf0;--grid:#1c2c25;--bg:#070908;--card:#0f1613;--ink:#f7f5ef;--mut:#a7b4ad;--line:#233a30;--ok:#2fd38a;--okbg:rgba(47,211,138,.12);--onok:#07130d;--warn:#f0b44c;--warnbg:rgba(240,180,76,.12);--bad:#ff5a6e;--badbg:rgba(255,90,110,.12);--acc:#e6c987;--accbg:rgba(230,201,135,.12);--onacc:#15110a;--accbtn:linear-gradient(135deg,#f3dfa6 0%,#d6b46a 45%,#a8823a 100%);--hair:rgba(214,180,106,.22);--head:linear-gradient(160deg,#0d3a28 0%,#0a1f17 55%,#08110d 100%);color-scheme:dark}
+:root[data-theme=light]{--s1:#a8823a;--s2:#2f6fd1;--grid:#ece8f3;--bg:#f6f4fa;--card:#fff;--ink:#1a1526;--mut:#645b78;--line:#e3ddee;--ok:#0e7a49;--okbg:#e7f6ee;--onok:#fff;--warn:#b86e00;--warnbg:#fff4e0;--bad:#d92d50;--badbg:#fdecef;--acc:#075b3c;--accbg:rgba(7,91,60,.1);--onacc:#fff;--accbtn:linear-gradient(160deg,#0b5c3d 0%,#075b3c 60%,#063f2a 100%);--hair:rgba(168,130,58,.3);--head:linear-gradient(160deg,#0b5c3d 0%,#075b3c 60%,#063f2a 100%);color-scheme:light}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 Manrope,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}
 header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;padding:16px;border-bottom:1px solid var(--line);background:var(--card)}
 h1{font-size:18px;margin:0}main{padding:16px;max-width:1200px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
 .ctl{font:inherit;font-size:12px;font-weight:700;padding:4px 12px;border-radius:999px;border:1px solid currentColor;background:transparent;cursor:pointer}.ctl.stop{color:var(--bad)}.ctl.go{color:var(--ok)}
@@ -270,13 +273,13 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
 .msg.bot{background:var(--bg);border:1px solid var(--line)}.msg.bot .tt{font-weight:600;margin-bottom:4px}.msg.bot p{margin:3px 0}
 .chat-form{display:flex;gap:8px}.chat-form input{flex:1;min-width:0;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
 .chat-form button,.chips button{font:inherit;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);cursor:pointer}
-.chat-form button{padding:8px 14px;background:var(--acc);color:#fff;border-color:var(--acc);font-weight:600}
+.chat-form button{padding:8px 14px;background:var(--accbtn);color:var(--onacc);border-color:transparent;font-weight:700}
 @keyframes flash{0%{box-shadow:0 0 0 3px var(--acc)}100%{box-shadow:0 0 0 0 transparent}}section.flash{animation:flash 2.2s ease-out}
 .jarvis{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:10px}.jarvis button{font:inherit;padding:7px 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
-.jarvis button.on{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}.jarvis label{display:flex;align-items:center;gap:6px;cursor:pointer}.jarvis .muted{font-size:12px}
+.jarvis button.on{background:var(--accbtn);border-color:transparent;color:var(--onacc);font-weight:700}.jarvis label{display:flex;align-items:center;gap:6px;cursor:pointer}.jarvis .muted{font-size:12px}
 .msg.jv{border-left:3px solid var(--acc)}.msg.jv .tt{color:var(--acc)}
 .bet-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.bet-actions button{font:inherit;padding:7px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
-.bet-actions button.go{background:var(--ok);border-color:var(--ok);color:#fff;font-weight:600}.bet-actions button:disabled{opacity:.6;cursor:default}
+.bet-actions button.go{background:var(--ok);border-color:var(--ok);color:var(--onok);font-weight:700}.bet-actions button:disabled{opacity:.6;cursor:default}
 .hedges{display:grid;gap:10px;margin-top:8px}.hrow{border:1px solid var(--line);border-radius:10px;padding:10px 12px}.hrow .top{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:baseline;justify-content:space-between}.hrow .game{font-weight:600}.hrow .tag{font-size:11px;font-weight:700;padding:1px 8px;border-radius:999px;background:var(--accbg);color:var(--acc)}.hrow .tag.auto{background:var(--warnbg);color:var(--warn)}
 .hgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-top:8px}.hgrid>div{background:var(--bg);border-radius:8px;padding:8px 10px}.hgrid .k{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)}.hgrid .v{font-weight:600;font-variant-numeric:tabular-nums}.hgrid .s{font-size:12px;color:var(--mut)}
 .hedge-alert{border:2px solid var(--warn);background:var(--warnbg);border-radius:12px;padding:12px 14px;margin-bottom:12px}.hedge-alert .tt{font-weight:700;font-size:15px}.hedge-alert p{margin:4px 0;white-space:pre-wrap}.hedge-alert .muted{font-size:12px}
@@ -291,8 +294,25 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
 .live .lb .x{color:var(--mut);font-size:12px;font-variant-numeric:tabular-nums}.live .lb .good{color:var(--ok);font-weight:600}.live .lb .bad{color:var(--bad);font-weight:600}.live .lb .even{color:var(--warn);font-weight:600}
 .live .meta .arbm{color:var(--ok)}.live .arbg{font-weight:600;margin:6px 0 2px}.live .arbp{color:var(--ok);font-weight:600;font-size:13px;border-top:1px solid var(--line);padding-top:6px;margin-top:6px}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.chips button{font-size:12px;padding:4px 10px;border-radius:999px;color:var(--acc)}
+/* EchoStake look */
+h1,h2,.tile .v,.live .sb .p{font-family:'Space Grotesk',Manrope,system-ui,sans-serif;letter-spacing:-.015em}
+:root:not([data-theme=light]) body{background:radial-gradient(1200px 520px at 50% -180px,rgba(13,90,60,.32),transparent 70%),radial-gradient(900px 400px at 100% 0%,rgba(214,180,106,.05),transparent 70%),var(--bg);background-attachment:fixed}
+header{background:var(--head);border-bottom:1px solid var(--hair);color:#f7f5ef}header .muted{color:rgba(247,245,239,.72)}
+header .pill{background:rgba(230,201,135,.16);color:#f3dfa6}header .pill.ok{background:rgba(47,211,138,.18);color:#8af0c0}header .pill.warn{background:rgba(240,180,76,.2);color:#ffd28a}header .pill.bad{background:rgba(255,90,110,.2);color:#ffb3bd}header .ctl.stop{color:#ff9aa6}header .ctl.go{color:#8af0c0}header .seg{border-color:rgba(247,245,239,.25)}header .seg button{color:rgba(247,245,239,.75)}header .seg button[aria-pressed=true]{background:rgba(230,201,135,.18);color:#f3dfa6}
+.brand{display:flex;align-items:center;gap:10px}.brand .mark{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:linear-gradient(135deg,#f3dfa6 0%,#d6b46a 45%,#a8823a 100%);color:#15110a;box-shadow:0 6px 18px rgba(214,180,106,.25)}
+.brand .mark svg{width:20px;height:20px}.brand small{display:block;font-size:11px;font-weight:600;color:rgba(247,245,239,.65);letter-spacing:.04em;text-transform:uppercase}
+.thm{font:inherit;width:34px;height:34px;border-radius:999px;border:1px solid rgba(247,245,239,.25);background:transparent;color:#f7f5ef;cursor:pointer;display:grid;place-items:center}.thm svg{width:17px;height:17px}.thm:hover{background:rgba(247,245,239,.08)}
+.tile,.card{border-radius:14px}
+:root:not([data-theme=light]) .tile,:root:not([data-theme=light]) .card{background:linear-gradient(180deg,color-mix(in srgb,var(--card) 88%,#0f3d2b) 0%,var(--card) 140px);border-color:color-mix(in srgb,var(--line) 85%,#d6b46a);box-shadow:inset 0 1px 0 rgba(255,255,255,.035),0 10px 30px rgba(0,0,0,.35)}
+.bar i{background:var(--accbtn)}
+@keyframes up{0%{box-shadow:inset 0 0 0 2px var(--ok);background:color-mix(in srgb,var(--ok) 22%,transparent)}100%{box-shadow:inset 0 0 0 0 transparent}}
+@keyframes down{0%{box-shadow:inset 0 0 0 2px var(--bad);background:color-mix(in srgb,var(--bad) 22%,transparent)}100%{box-shadow:inset 0 0 0 0 transparent}}
+@keyframes chg{0%{color:var(--acc);text-shadow:0 0 12px var(--acc)}100%{text-shadow:none}}
+.f-up{animation:up 1.6s ease-out;border-radius:6px}.f-down{animation:down 1.6s ease-out;border-radius:6px}.f-chg{animation:chg 2s ease-out}
+.f-up::after{content:' ▲';color:var(--ok);font-size:10px}.f-down::after{content:' ▼';color:var(--bad);font-size:10px}
+@media (prefers-reduced-motion:reduce){.f-up,.f-down,.f-chg{animation:none}}
 </style></head><body>
-<header><h1>EV Bot</h1><div class="seg" id="accts" role="group" aria-label="Betika account" hidden></div><div class="pills" id="pills"></div><button type="button" class="ctl" id="ctl" hidden></button><div class="muted" id="updated"></div></header>
+<header><div class="brand"><span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9M12 3C9.5 5.6 8.2 8.6 8.2 12s1.3 6.4 3.8 9"/></svg></span><div><h1>EV Bot</h1><small>EchoStake</small></div></div><div class="seg" id="accts" role="group" aria-label="Betika account" hidden></div><div class="pills" id="pills"></div><button type="button" class="ctl" id="ctl" hidden></button><div class="muted" id="updated"></div><button type="button" class="thm" id="thm" aria-label="Light or dark"></button></header>
 <main>
 <section class="hedge-alert" id="hedgealert" aria-live="assertive" hidden></section>
 <section class="alerts" id="alerts" aria-live="polite"></section>
@@ -336,6 +356,28 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
 <script>
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+// light or dark (dark by default, as on EchoStake), remembered on this PC; the chart follows by itself
+const SUN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
+const MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
+function themeButton() {
+  const light = document.documentElement.dataset.theme === 'light';
+  $('thm').innerHTML = light ? MOON : SUN;
+  $('thm').title = light ? 'Switch to dark' : 'Switch to light';
+}
+$('thm').addEventListener('click', () => {
+  const t = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = t;
+  try { localStorage.setItem('evbot-theme', t); } catch {}
+  themeButton();
+});
+themeButton();
+// EchoStake's change effects: a price that moved flashes green (up) or red (down); a new score glows gold
+const seen = new Map();
+function flash(node, key, value, numeric) {
+  const was = seen.get(key); seen.set(key, value);
+  if (was !== undefined && was !== value) node.classList.add(numeric ? (Number(value) > Number(was) ? 'f-up' : 'f-down') : 'f-chg');
+  return node;
+}
 const kes = (n) => 'KES ' + Math.round(n ?? 0).toLocaleString();
 const pct = (x) => (x == null ? '' : (x >= 0 ? '+' : '') + (x * 100).toFixed(1) + '%');
 const time = (t) => t ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
@@ -791,7 +833,8 @@ function drawLive(d) {
     c.append(meta);
     const sc = /^(\\d+):(\\d+)$/.exec(g.score || '');
     const sb = el('div', null, 'sb');
-    sb.append(el('span', g.home, 'n'), el('span', sc ? sc[1] : '-', 'p'), el('span', g.away, 'n'), el('span', sc ? sc[2] : '-', 'p'));
+    const gk = 'sc|' + g.home + '|' + g.away + '|';
+    sb.append(el('span', g.home, 'n'), flash(el('span', sc ? sc[1] : '-', 'p'), gk + 'h', sc ? sc[1] : null), el('span', g.away, 'n'), flash(el('span', sc ? sc[2] : '-', 'p'), gk + 'a', sc ? sc[2] : null));
     c.append(sb);
     const per = [];
     if (g.htScore) per.push('HT ' + g.htScore.replace(':', '-'));
@@ -848,7 +891,9 @@ function drawArbs(d) {
       const r = el('div', null, 'lb');
       const h = el('div', null, 'h');
       h.append(el('span', l.name + (l.point != null ? ' ' + l.point : ''), 'sel'), el('span', l.title, 'tag'));
-      r.append(h, el('div', 'KES ' + l.stake + ' @ ' + l.price + '  ·  returns KES ' + l.returns, 'x'));
+      const px = el('div', null, 'x');
+      px.append('KES ' + l.stake + ' @ ', flash(el('span', String(l.price)), 'arb|' + x.home + '|' + x.away + '|' + x.market + '|' + l.name + '|' + l.point + '|' + l.title, l.price, true), '  ·  returns KES ' + l.returns);
+      r.append(h, px);
       c.append(r);
     }
     c.append(el('div', 'Total KES ' + x.total + '  ·  about +KES ' + x.profit + ' whichever wins', 'good arbp'));
