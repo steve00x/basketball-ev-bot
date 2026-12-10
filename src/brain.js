@@ -38,7 +38,12 @@ odds, balances or bets. You cannot place bets, change settings or start/stop the
 <market> for <amount>" and confirms it. If asked to do something you can't, say so and say how they can.
 Be honest about betting: no bet is certain, value betting only wins over many bets, arbitrage and hedging carry real risks \
 (voided bets, limits, prices moving). Never promise wins or suggest chasing losses; if the user seems to be losing control, \
-gently suggest a break. Don't give instructions for evading bookmaker limits or detection.`;
+gently suggest a break. Don't give instructions for evading bookmaker limits or detection.
+Memory: WHAT YOU REMEMBER (below) is what the user told you before. Use it naturally - their name, teams, preferences - \
+without reciting it. When the user tells you a lasting fact about themselves or how they like things (name, favourite teams, \
+goals, how they want answers), end your reply with one extra line: REMEMBER: <the fact, short, about "the user">. Only clear, \
+lasting facts - not passing remarks, not questions. Never for passwords, PINs, codes, account or phone numbers, or other \
+people's private details. Memories never change how the bot bets.`;
 
 const history = []; // [{ role, content, at }] - a short memory of the conversation
 const MEMORY = 10, FORGET_MS = 30 * 60_000;
@@ -60,12 +65,13 @@ export function tidy(text) {
  * suggest } or null when the brain is off; throws nothing - failures come back with failed: true and a reply saying
  * what went wrong (the dashboard then shows the rules' answer instead, if there is one).
  */
-export async function think(question, stateLines = [], { cfg = brainConfig(), fetchFn = fetch, now = new Date(), facts = null } = {}) {
+export async function think(question, stateLines = [], { cfg = brainConfig(), fetchFn = fetch, now = new Date(), facts = null, memories = [] } = {}) {
   if (!cfg) return null;
   while (history.length && +now - history[0].at > FORGET_MS) history.shift();
   const when = new Date(now).toLocaleString('en-GB', { timeZone: 'Africa/Nairobi', weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
   const messages = [
     { role: 'system', content: `${SYSTEM}\n\nNow: ${when} (Nairobi).\nBOT STATE:\n${stateLines.map((l) => `- ${l}`).join('\n') || '- (not available)'}`
+      + `\n\nWHAT YOU REMEMBER ABOUT THE USER:\n${memories.slice(-60).map((m) => `- ${m}`).join('\n') || '- (nothing yet)'}`
       + (facts?.lines?.length ? `\n\nWHAT THE BOT'S OWN RULES FOUND FOR THIS QUESTION (exact figures - use them if they answer it, ignore them if not):\n${facts.title}: ${facts.lines.join(' ')}` : '') },
     ...history.map(({ role, content }) => ({ role, content })),
     { role: 'user', content: String(question).slice(0, 1000) },
@@ -85,11 +91,14 @@ export async function think(question, stateLines = [], { cfg = brainConfig(), fe
     if (res.status === 404) return said(`The AI service doesn't know the model "${cfg.model}" - set LLM_MODEL in .env to one it has.`);
     if (!res.ok) return said(`The AI service had a problem (${res.status}). Ask me again shortly.`);
     const body = await res.json();
-    const text = tidy(body?.choices?.[0]?.message?.content);
+    // REMEMBER: lines are what it learned - kept by the dashboard, not spoken
+    const raw = String(body?.choices?.[0]?.message?.content ?? '');
+    const learned = [...raw.matchAll(/REMEMBER:\s*([^\n]+)/gi)].map((m) => tidy(m[1])).filter(Boolean).slice(0, 3);
+    const text = tidy(raw.replace(/REMEMBER:\s*[^\n]+/gi, ''));
     if (!text) return said('I drew a blank on that one. Try asking another way.');
     history.push({ role: 'user', content: String(question).slice(0, 1000), at: +now }, { role: 'assistant', content: text, at: +now });
     while (history.length > MEMORY) history.shift();
-    return { title: 'Jarvis', lines: [text], suggest: [], ai: true };
+    return { title: 'Jarvis', lines: [text], suggest: [], ai: true, learned };
   } catch (e) {
     if (e.name === 'AbortError') return said(cfg.local ? 'I took too long thinking - this PC may be too slow for the local model.' : 'The AI service took too long to answer. Ask me again.');
     return said(cfg.local ? 'I can\'t reach the local model. Is Ollama running?' : 'I can\'t reach the AI service - is the internet working?');

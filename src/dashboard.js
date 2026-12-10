@@ -10,6 +10,7 @@ import { hedgeRows } from './hedge.js';
 import { arbBoard, marketName } from './arbs.js';
 import { events } from './notifier.js';
 import { brainConfig, speak, think } from './brain.js';
+import { Memory, memoryCommand } from './memory.js';
 
 /** Live status the scan loop updates; the dashboard reads it. */
 export const botState = {
@@ -117,7 +118,7 @@ export function accountData(accounts, name, state = botState, now = new Date()) 
 }
 
 export function startDashboard({ store, s, port = 3000, log = console, state = botState, reload = false,
-  host = s?.dashboardHost || '127.0.0.1', key = s?.dashboardKey || '', accounts = null, bets = null }) {
+  host = s?.dashboardHost || '127.0.0.1', key = s?.dashboardKey || '', accounts = null, bets = null, memory = new Memory() }) {
   const accts = accounts?.length ? accounts : [{ name: 'main', store, s }];
   if (!LOCAL_HOSTS.has(host) && String(key).length < 16) {
     log.error?.('dashboard: DASHBOARD_HOST opens it to other devices, so DASHBOARD_KEY must be set (16+ random characters) - showing it on this PC only');
@@ -161,13 +162,17 @@ export function startDashboard({ store, s, port = 3000, log = console, state = b
       // a bet command ("bet on arsenal over 1.5") is looked up and shown for confirming; anything else is a question
       const q = url.searchParams.get('q'), ctx = { accounts: accts, state, account: url.searchParams.get('account') };
       try {
-        out = (bets && await bets.preview(q)) ?? answer(q, ctx);
+        // "remember that ...", "what do you remember?", "forget ..." first; then a bet command; then a question
+        out = memoryCommand(q, memory, { brainOn: !!brainConfig() }) ?? (bets && await bets.preview(q)) ?? answer(q, ctx);
         // a question the rules don't know: the AI brain answers, with a briefing of the bot's state to go on
         if (brainConfig() && forBrain(q, out)) {
           // what it knows about the bot: the briefing, plus results this week and all time
           const known = [...answer('briefing', ctx).lines, ...['how am i doing this week', 'how am i doing overall']
             .map((x) => answer(x, ctx)).filter((r) => /^Results/.test(r.title)).map((r) => `${r.title.replace(/ - .*/, '')}: ${r.lines.join(' ')}`)];
-          const smart = await think(q, known, { facts: out.unknown ? null : out });
+          const smart = await think(q, known, { facts: out.unknown ? null : out, memories: memory.list() });
+          // what it picked up about you ("REMEMBER: the user supports Arsenal") is kept, and shown under the reply
+          const noted = (smart?.learned ?? []).map((t) => memory.add(t, { by: 'jarvis' }).note).filter(Boolean);
+          if (smart && noted.length) smart.noted = noted;
           // the AI service failed (limit, no internet): the rules' own answer is better than an error
           if (smart && !(smart.failed && !out.unknown)) out = { ...smart, suggest: out.unknown ? smart.suggest : out.suggest };
         }
@@ -294,7 +299,7 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
   <div class="chat-log" id="chatlog" aria-live="polite"></div>
   <form class="chat-form" id="chatform" autocomplete="off"><input id="chatq" maxlength="300" placeholder="e.g. Why no bets? or: bet on arsenal over 1.5 for 100" aria-label="Your question"><button type="submit">Ask</button></form>
   <div class="chips" id="chips"></div>
-  <div class="note">Answers about the bot come from your bet log, settings and the bot's live state, worked out on this PC. Anything else is answered by an AI model only if you set one up in .env (LLM_PROVIDER): that question, the last few lines of the chat and a short summary of the bot (today's results, open bets, balance) are then sent to that service - with Ollama they stay on this PC. The voice: with Groq set up, what Jarvis says (only that) is sent to Groq to be spoken in a natural voice; otherwise it is your browser's own (TTS=browser in .env keeps it that way). Talk and Always listen use your browser's speech recognition, which sends what the microphone hears to Google (Chrome) or Microsoft (Edge) to turn it into text - with Always listen on, that is everything said near this PC while the page is open. It can't change settings. A command starting with &quot;bet&quot; (e.g. bet on arsenal over 1.5 for 100) is looked up on Betika and placed on your main account only after you press Place bet, within your daily limits; the scan carries on as normal.</div>
+  <div class="note">Answers about the bot come from your bet log, settings and the bot's live state, worked out on this PC. Anything else is answered by an AI model only if you set one up in .env (LLM_PROVIDER): that question, the last few lines of the chat and a short summary of the bot (today's results, open bets, balance) and what Jarvis remembers about you are then sent to that service - with Ollama they stay on this PC. Jarvis remembers what you tell it (&quot;remember that ...&quot;) and facts it picks up in conversation, in jarvis-memory.json on this PC; ask &quot;what do you remember?&quot;, or say &quot;forget ...&quot;. It won't keep passwords, PINs or account numbers. The voice: with Groq set up, what Jarvis says (only that) is sent to Groq to be spoken in a natural voice; otherwise it is your browser's own (TTS=browser in .env keeps it that way). Talk and Always listen use your browser's speech recognition, which sends what the microphone hears to Google (Chrome) or Microsoft (Edge) to turn it into text - with Always listen on, that is everything said near this PC while the page is open. It can't change settings. A command starting with &quot;bet&quot; (e.g. bet on arsenal over 1.5 for 100) is looked up on Betika and placed on your main account only after you press Place bet, within your daily limits; the scan carries on as normal.</div>
 </section>
 <section class="card">
   <div class="chart-head">
@@ -359,6 +364,7 @@ async function ask(q) {
   wait.remove();
   const m = el('div', null, 'msg bot'); m.append(el('div', r.title, 'tt'));
   for (const line of r.lines || []) m.append(el('p', line));
+  for (const n of r.noted || []) m.append(el('p', 'Remembered: ' + n, 'muted'));
   if (r.confirm) m.append(betButtons(r));
   log.append(m); while (log.children.length > 40) log.firstChild.remove();
   log.scrollTop = log.scrollHeight;
