@@ -369,7 +369,8 @@ async function ask(q) {
   log.append(m); while (log.children.length > 40) log.firstChild.remove();
   log.scrollTop = log.scrollHeight;
   if (r.suggest && r.suggest.length) chips(r.suggest);
-  jsay((r.title === 'Jarvis' ? [] : [r.title]).concat((r.lines || []).slice(0, 6)).join('. ') + (r.confirm ? '. Say confirm to place it, or cancel.' : ''));
+  // r.say: the AI's reply with its tone ("[cheerful] ..."); otherwise the tone is guessed from the words
+  jsay((r.say || (r.title === 'Jarvis' ? [] : [r.title]).concat((r.lines || []).slice(0, 6)).join('. ')) + (r.confirm ? '. Say confirm to place it, or cancel.' : ''));
 }
 // a bet command's preview: Place bet / Cancel. Each preview can be placed once; the buttons go away after a click.
 function betButtons(r) {
@@ -413,10 +414,26 @@ function sayable(t) {
     .replace(/[\\u{1F300}-\\u{1FAFF}\\u{2600}-\\u{27BF}]/gu, '').replace(/[_*#]/g, ' ').replace(/\\s+/g, ' ').trim();
 }
 // short pieces, a sentence or two each: the first starts playing quickly and the voice pauses where a person would
+// Jarvis's mood for words the AI didn't write (built-in answers, the bot's news): Orpheus reads "[concerned]" etc.
+// as how to say what follows. Nothing matched: its natural voice.
+const TAG = /\\[[^\\]]{1,30}\\]/g;
+function moodOf(t) {
+  if (/\\b(stopped|halted|failed|error|rejected|critical|lost|losing|minus|could not|can't reach|not reachable|limit reached|warning)\\b/i.test(t)) return '[concerned]';
+  if (/\\b(heard the odds|why did|joke)\\b/i.test(t)) return '[playful]';
+  if (/\\b(won|profit locked|locked in|plus [0-9]|excellent|glad|placed|well done)\\b/i.test(t)) return '[cheerful]';
+  if (/\\b(good (morning|afternoon|evening|night)|hello|welcome|online|thank|my pleasure|any time|right here|at your service)\\b/i.test(t)) return '[warm]';
+  return '';
+}
+// pieces of at most 170 characters: the voice service takes 200 a request, and the tone goes in front of each
 function sentences(t) {
-  const out = [];
-  for (const s of t.split(/(?<=[.!?])\\s+/)) {
-    if (out.length > 1 && (out[out.length - 1] + ' ' + s).length <= 200) out[out.length - 1] += ' ' + s; else out.push(s);
+  const MAX = 170, out = [];
+  for (let s of t.split(/(?<=[.!?])\\s+/)) {
+    if (out.length > 1 && (out[out.length - 1] + ' ' + s).length <= MAX) { out[out.length - 1] += ' ' + s; continue; }
+    while (s.length > MAX) {
+      let cut = s.lastIndexOf(', ', MAX); if (cut < 40) cut = s.lastIndexOf(' ', MAX); if (cut < 20) cut = MAX - 1;
+      out.push(s.slice(0, cut + 1).trim()); s = s.slice(cut + 1).trim();
+    }
+    if (s) out.push(s);
   }
   // the first piece short, so the voice starts sooner: a long first sentence is cut at its first comma
   const first = out[0] || '', cut = first.indexOf(', ', 20);
@@ -436,7 +453,7 @@ function pickVoice() {
 }
 function browserSay(text) {
   if (!window.speechSynthesis) return;
-  const v = pickVoice(), parts = sentences(text);
+  const v = pickVoice(), parts = sentences(String(text).replace(TAG, ' ').replace(/\\s+/g, ' ').trim());
   parts.forEach((p, i) => {
     const u = new SpeechSynthesisUtterance(p); if (v) { u.voice = v; u.lang = v.lang; }
     u.rate = v && /natural|online|neural/i.test(v.name) ? 1 : 0.96; u.pitch = 0.92;
@@ -461,13 +478,19 @@ async function clip(t) {
 async function jsay(text) {
   if (!voiceOn || !text) return;
   jstop(); const gen = jGen;
-  const parts = sentences(sayable(text).slice(0, 700));
+  // the tone: the AI's own ("[cheerful] ..."), else guessed from the words; it goes in front of every piece, since
+  // each piece is spoken separately
+  let said = sayable(text).slice(0, 700);
+  const lead = /^(\\[[^\\]]{1,30}\\])\\s*/.exec(said);
+  if (lead) said = said.slice(lead[0].length);
+  const tone = lead ? lead[1] : moodOf(said);
+  const parts = sentences(said);
   if (!parts.length) return;
   if (!natural && Date.now() > naturalRetry) natural = true;
   if (!natural) return browserSay(parts.join(' '));
   jBusy = true;
   // all pieces are made at once (the first is shortest, so it is ready first); each plays as soon as the one before ends
-  const clips = parts.map(clip);
+  const clips = parts.map((p) => clip(tone ? tone + ' ' + p : p));
   const drop = (from) => clips.slice(from).forEach((c) => c.then((u) => { if (u) URL.revokeObjectURL(u); }));
   for (let i = 0; i < parts.length; i++) {
     const url = await clips[i];

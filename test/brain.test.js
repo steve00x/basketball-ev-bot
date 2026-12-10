@@ -100,3 +100,11 @@ test('at the free per-minute limit the fallback model answers', async () => {
   assert.match(none.lines[0], /limit/);
   forget();
 });
+
+test('the AI\'s tone and sounds are kept for the voice, hidden in the chat', async () => {
+  forget();
+  const r = await think('we won!', [], { cfg, fetchFn: reply('[cheerful] Splendid news. [chuckle] Well played.') });
+  assert.deepEqual(r.lines, ['Splendid news. Well played.']);
+  assert.equal(r.say, '[cheerful] Splendid news. [chuckle] Well played.');
+  forget();
+});

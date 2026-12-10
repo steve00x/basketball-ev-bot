@@ -32,6 +32,10 @@ export function brainConfig() {
 const SYSTEM = `You are Jarvis, the voice assistant built into the user's sports-betting bot (Betika, Kenya). Calm, witty, \
 British-butler manner, but never call the user "sir" or "madam" - use no title at all.
 Your replies are read aloud, so: plain sentences, no markdown, no lists, no emojis, usually 1-3 sentences, never more than 6.
+Your voice shows emotion: start every reply with exactly one tone in square brackets that fits the moment - [warm], \
+[cheerful], [excited], [calm], [concerned], [sympathetic], [serious], [playful], [dry] or [proud] - e.g. "[cheerful] Good news...". \
+Where it is natural you may add one sound in brackets mid-reply, such as [chuckle] or [sigh]; at most one. Use square \
+brackets for nothing else. Be sincere: concerned about losses or risk, glad about wins, never mocking.
 You can talk about anything - general knowledge, sport, maths, advice, chat. Get facts right: if you are not sure, say so \
 rather than guess. You have no internet access, so for very recent news, live scores or today's fixtures say your knowledge \
 may be out of date.
@@ -99,11 +103,13 @@ export async function think(question, stateLines = [], { cfg = brainConfig(), fe
     // REMEMBER: lines are what it learned - kept by the dashboard, not spoken
     const raw = String(body?.choices?.[0]?.message?.content ?? '');
     const learned = [...raw.matchAll(/REMEMBER:\s*([^\n]+)/gi)].map((m) => tidy(m[1])).filter(Boolean).slice(0, 3);
-    const text = tidy(raw.replace(/REMEMBER:\s*[^\n]+/gi, ''));
+    // say: with its tone and sounds ("[cheerful] ...") for the voice; text: without them, for the chat and the memory
+    const say = tidy(raw.replace(/REMEMBER:\s*[^\n]+/gi, ''));
+    const text = tidy(say.replace(/\[[^\]]{1,30}\]/g, ' '));
     if (!text) return said('I drew a blank on that one. Try asking another way.');
     history.push({ role: 'user', content: String(question).slice(0, 1000), at: +now }, { role: 'assistant', content: text, at: +now });
     while (history.length > MEMORY) history.shift();
-    return { title: 'Jarvis', lines: [text], suggest: [], ai: true, learned };
+    return { title: 'Jarvis', lines: [text], say, suggest: [], ai: true, learned };
   } catch (e) {
     if (e.name === 'AbortError') return said(cfg.local ? 'I took too long thinking - this PC may be too slow for the local model.' : 'The AI service took too long to answer. Ask me again.');
     return said(cfg.local ? 'I can\'t reach the local model. Is Ollama running?' : 'I can\'t reach the AI service - is the internet working?');
@@ -127,7 +133,7 @@ export function voiceConfig() {
 
 /** One sentence (or a few) as WAV audio, or { error } - the page then uses the browser's voice. */
 export async function speak(text, { cfg = voiceConfig(), fetchFn = fetch, now = Date.now() } = {}) {
-  const t = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 400);
+  const t = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 200); // Orpheus takes 200 characters a request
   if (!cfg) return { error: 'off' };
   if (!t) return { error: 'empty' };
   if (now < ttsDownUntil) return { error: ttsWhy };
