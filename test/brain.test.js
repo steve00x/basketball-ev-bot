@@ -87,3 +87,16 @@ test('voice: speech comes back as audio, cached; a refusal rests the voice and s
   assert.equal((await speak('x', { cfg: null })).error, 'off');
   voiceReset();
 });
+
+test('at the free per-minute limit the fallback model answers', async () => {
+  forget();
+  const used = [];
+  const f = async (url, opts) => { const m = JSON.parse(opts.body).model; used.push(m);
+    return m === 'big' ? { ok: false, status: 429, json: async () => ({}) } : reply('Mercury.')(); };
+  const r = await think('closest planet to the sun?', [], { cfg: { ...cfg, model: 'big', fallback: 'small' }, fetchFn: f });
+  assert.deepEqual(used, ['big', 'small']);
+  assert.deepEqual(r.lines, ['Mercury.']);
+  const none = await think('again?', [], { cfg: { ...cfg, model: 'big', fallback: '' }, fetchFn: f });
+  assert.match(none.lines[0], /limit/);
+  forget();
+});

@@ -9,7 +9,8 @@
 // The model can't place bets or change anything: it only writes the reply.
 
 const PRESETS = {
-  groq: { url: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-120b' },
+  // fallback: used when the main model is at its free per-minute limit, so Jarvis answers instead of asking you to wait
+  groq: { url: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-120b', fallback: 'openai/gpt-oss-20b' },
   gemini: { url: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash' },
   ollama: { url: 'http://127.0.0.1:11434/v1', model: 'llama3.2:3b' },
 };
@@ -24,7 +25,8 @@ export function brainConfig() {
   if (!url || !model || env('LLM') === 'off') return null;
   const local = /^https?:\/\/(127\.0\.0\.1|localhost)[:/]/.test(url);
   if (!local && !env('LLM_API_KEY')) return null;
-  return { url, model, key: env('LLM_API_KEY'), local, timeoutMs: Number(env('LLM_TIMEOUT_MS')) || (local ? 90_000 : 20_000) };
+  const fallback = env('LLM_FALLBACK_MODEL') || (env('LLM_MODEL') ? '' : p.fallback || '');
+  return { url, model, fallback, key: env('LLM_API_KEY'), local, timeoutMs: Number(env('LLM_TIMEOUT_MS')) || (local ? 90_000 : 20_000) };
 }
 
 const SYSTEM = `You are Jarvis, the voice assistant built into the user's sports-betting bot (Betika, Kenya). Calm, witty, \
@@ -79,13 +81,16 @@ export async function think(question, stateLines = [], { cfg = brainConfig(), fe
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), cfg.timeoutMs);
   try {
-    const res = await fetchFn(`${cfg.url}/chat/completions`, {
+    const ask = (model) => fetchFn(`${cfg.url}/chat/completions`, {
       method: 'POST', signal: ctl.signal,
       headers: { 'content-type': 'application/json', ...(cfg.key ? { authorization: `Bearer ${cfg.key}` } : {}) },
       // gpt-oss models think before answering: 'medium' (on 'low' it got facts wrong - "France won the 2014 World Cup");
       // room for the thinking; low temperature for facts
-      body: JSON.stringify({ model: cfg.model, messages, temperature: 0.3, max_tokens: 2000, ...(/gpt-oss/.test(cfg.model) ? { reasoning_effort: 'medium' } : {}) }),
+      body: JSON.stringify({ model, messages, temperature: 0.3, max_tokens: 2000, ...(/gpt-oss/.test(model) ? { reasoning_effort: 'medium' } : {}) }),
     });
+    let res = await ask(cfg.model);
+    // the main model is at its free per-minute limit: the smaller one answers rather than making you wait
+    if (res.status === 429 && cfg.fallback) res = await ask(cfg.fallback);
     if (res.status === 429) return said('I have used up my thinking allowance for the moment - the free plan has a limit. Ask me again in a minute.');
     if (res.status === 401 || res.status === 403) return said('The AI service refused my key. Check LLM_API_KEY in the .env file.');
     if (res.status === 404) return said(`The AI service doesn't know the model "${cfg.model}" - set LLM_MODEL in .env to one it has.`);

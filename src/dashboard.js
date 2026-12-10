@@ -418,6 +418,9 @@ function sentences(t) {
   for (const s of t.split(/(?<=[.!?])\\s+/)) {
     if (out.length > 1 && (out[out.length - 1] + ' ' + s).length <= 200) out[out.length - 1] += ' ' + s; else out.push(s);
   }
+  // the first piece short, so the voice starts sooner: a long first sentence is cut at its first comma
+  const first = out[0] || '', cut = first.indexOf(', ', 20);
+  if (first.length > 70 && cut > 0 && cut < 70) out.splice(0, 1, first.slice(0, cut + 1), first.slice(cut + 2));
   return out.filter(Boolean);
 }
 // the browser's own voice, when the natural one isn't available: the best-sounding one it has (Edge's "Natural"
@@ -463,15 +466,16 @@ async function jsay(text) {
   if (!natural && Date.now() > naturalRetry) natural = true;
   if (!natural) return browserSay(parts.join(' '));
   jBusy = true;
-  let next = clip(parts[0]);
+  // all pieces are made at once (the first is shortest, so it is ready first); each plays as soon as the one before ends
+  const clips = parts.map(clip);
+  const drop = (from) => clips.slice(from).forEach((c) => c.then((u) => { if (u) URL.revokeObjectURL(u); }));
   for (let i = 0; i < parts.length; i++) {
-    const url = await next;
-    if (gen !== jGen) { if (url) URL.revokeObjectURL(url); return; }
-    if (!url) { jBusy = false; return browserSay(parts.slice(i).join(' ')); }
-    next = i + 1 < parts.length ? clip(parts[i + 1]) : null;
+    const url = await clips[i];
+    if (gen !== jGen) { if (url) URL.revokeObjectURL(url); drop(i + 1); return; }
+    if (!url) { jBusy = false; drop(i + 1); return browserSay(parts.slice(i).join(' ')); }
     await new Promise((done) => { jAudio = new Audio(url); jAudio.onended = done; jAudio.onerror = done; jAudio.play().catch(done); });
     URL.revokeObjectURL(url);
-    if (gen !== jGen) return;
+    if (gen !== jGen) { drop(i + 1); return; }
   }
   jAudio = null; jBusy = false; jSpokeAt = Date.now();
 }
@@ -481,7 +485,11 @@ $('jvoice').addEventListener('change', () => {
   voiceOn = $('jvoice').checked; voiceReady = true;
   try { localStorage.setItem('evbot-voice', voiceOn ? '1' : '0'); } catch {}
   if (voiceOn) jsay('Jarvis online. I will read out replies and anything the bot reports.'); else jstop();
+  warmVoice();
 });
+// "Yes?" is made ahead, so Jarvis answers its name at once
+function warmVoice() { if (voiceOn) clip('Yes?').then((u) => { if (u) URL.revokeObjectURL(u); }); }
+warmVoice();
 $('jbrief').addEventListener('click', () => ask('briefing'));
 // the bot's news: every message it sends you (Telegram) since the page opened, shown here and read out
 function jarvisEvents(list) {
@@ -534,11 +542,22 @@ function jarvisEvents(list) {
   function listen(how) {
     if (rec) return;
     mode = how;
-    rec = new SR(); rec.lang = 'en-GB'; rec.continuous = how === 'wake'; rec.interimResults = false; rec.maxAlternatives = 1;
+    rec = new SR(); rec.lang = 'en-GB'; rec.continuous = how === 'wake'; rec.interimResults = true; rec.maxAlternatives = 1;
     if (how === 'once') { mic.classList.add('on'); mic.setAttribute('aria-pressed', 'true'); mic.textContent = 'Listening...'; status(''); }
     else idle();
+    // the browser takes a second or so after you stop to call the words final: if they haven't changed for 0.7 s
+    // and hold a real question (not just the name), Jarvis acts on them then, and skips the same words when they
+    // arrive as final
+    let early = -1, earlyTimer = null;
     rec.onresult = (e) => {
-      for (let i = e.resultIndex; i < e.results.length; i++) if (e.results[i].isFinal) handle(e.results[i][0].transcript, mode === 'wake');
+      clearTimeout(earlyTimer);
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const t = e.results[i][0].transcript;
+        if (e.results[i].isFinal) { if (i !== early) handle(t, mode === 'wake'); early = -1; continue; }
+        const m = NAME.exec(t.toLowerCase()), words = (m ? m[1] : t).trim().split(/\s+/).filter(Boolean).length;
+        const meant = m || mode === 'once' || Date.now() < awaitUntil;
+        if (meant && words >= 2) earlyTimer = setTimeout(() => { early = i; handle(t, mode === 'wake'); if (mode === 'once' && rec) rec.stop(); }, 700);
+      }
       retry = 1000;
     };
     rec.onerror = (e) => {
