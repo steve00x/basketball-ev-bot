@@ -27,6 +27,7 @@ import { attachBetikaOdds } from '../src/betika/odds.js';
 import { settlePending } from '../src/settle.js';
 import { applyHistory, historyShape, matchHistory, statusWords } from '../src/betika/history.js';
 import { historyBets, settleUnconfirmed } from '../src/betika/unconfirmed.js';
+import { backupStores } from '../src/backup.js';
 import { OddsPapi, OddsPapiError, mergeEvents, summarizeAccount } from '../src/oddsPapi.js';
 import { teamSimilarity } from '../src/teamMatch.js';
 import { ManualBets } from '../src/manualBet.js';
@@ -303,6 +304,30 @@ async function scan() {
     let lastEvents = null, lastEventsAt = 0, lastBetika = 0;
     const steamMarkets = (sport) => ['h2h', 'totals', 'spreads'].filter((m) => marketsFor(sport, s).includes(m));
     let lastSettle = 0;
+    // a daily copy of every account's bet log (backups/, last 14 days), now and every 6 hours
+    const backup = () => { const n = backupStores(accounts.map((a) => a.s?.storePath ?? a.store?.path).filter(Boolean), { log }); if (n) log.info(`backup: ${n} bet log${n > 1 ? 's' : ''} copied to backups/`); };
+    backup();
+    setInterval(backup, 6 * 3_600_000).unref();
+    // bets Betika answered "being processed": looked up in My Bets every minute (from Node, not the browser), so
+    // they're confirmed - and auto-hedge can protect them - within minutes instead of at the hourly check
+    let confirming = false;
+    setInterval(async () => {
+      if (confirming || stopping) return;
+      confirming = true;
+      try {
+        for (const a of accounts) {
+          if (!a.client?.recentHistory || !a.s.betikaLive) continue;
+          const age = (b) => Date.now() - new Date(b.at);
+          const fresh = a.store.data.bets.filter((b) => b.live && !b.betId && b.status === 'unknown' && age(b) > 45_000 && age(b) < 6 * 3_600_000);
+          if (!fresh.length) continue;
+          const bodies = await a.client.recentHistory().catch(() => null);
+          if (!bodies) continue;
+          // only "found"; "never placed" needs the full history (the hourly check)
+          const r = settleUnconfirmed(a.store.data.bets, historyBets(bodies), { markMissing: false });
+          if (r.confirmed) { a.store.save(); a.log.info(`betika: ${r.confirmed} "being processed" bet${r.confirmed > 1 ? 's' : ''} confirmed in My Bets`); }
+        }
+      } catch (e) { log.warn(`quick confirm: ${e.message}`); } finally { confirming = false; }
+    }, 60_000).unref();
     // strategy guard: re-judged at start-up and after each hourly settle
     const judge = () => {
       if (!s.strategyGuard) return;
@@ -471,7 +496,7 @@ async function checkBetikaHistory(client, store, log) {
   // bets Betika never confirmed ("being processed"): looked up by stake, time, odds and teams (last 35 days)
   const unconfirmed = store.data.bets.filter((b) => b.live && !b.betId && b.status === 'unknown' && Date.now() - new Date(b.at) < 35 * 86_400_000);
   let open = store.data.bets.filter((b) => b.live && b.status === 'placed' && b.betId && !['won', 'lost', 'void'].includes(b.betikaStatus));
-  if (!open.length && !unconfirmed.length) return [];
+  if (!open.length && !unconfirmed.length && client.lastHistoryRequest) return [];
   const bodies = await client.betHistory({ want: unconfirmed.length ? null : open.map((b) => b.betId) });
   const items = historyBets(bodies);
   if (!historyShapeLogged && items.length) {

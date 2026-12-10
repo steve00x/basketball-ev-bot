@@ -6,6 +6,7 @@ import { clv, clvSummary, sportLabel, marketLabel, strategyOf, warnings, taxChec
 import { finalOutcome, firstDryRuns } from './settle.js';
 import { accountData } from './dashboard.js';
 import { aboutGames } from './sportsDesk.js';
+import { TERMS } from './terms.js';
 
 const pct = (x, d = 1) => (x == null || !Number.isFinite(x) ? '-' : `${x > 0 ? '+' : ''}${(x * 100).toFixed(d)}%`);
 const kes = (x) => (x == null || !Number.isFinite(Number(x)) ? '-' : `KES ${Math.round(Number(x) * 100) / 100}`);
@@ -116,7 +117,6 @@ function glossary(s) {
     [/in.?play|live bet/, 'In-play betting', [`Live betting is ${s.liveBetting ? (s.liveBetsLive && s.betikaLive ? 'on with real money' : 'on as dry runs') : 'off'}.`,
       'Safety checks: the score must match, the price is re-checked just before betting, and very high EV is treated as a stale price and skipped.']],
     [/fast scan/, 'Fast scans', [s.fastScanMinutes > 0 ? `Extra scans within ${s.fastScanMinutes} min of ${(s.fastScanSports ?? []).join('/')} games, when prices move most.` : 'Fast scans are off (FAST_SCAN_MINUTES=0).']],
-    [/roi/, 'ROI', ['Profit divided by total staked. +3% ROI means KES 3 profit per KES 100 bet.']],
   ];
 }
 
@@ -249,6 +249,13 @@ export function answer(question, ctx) {
   const talk = smallTalk(q, d, ctx.state ?? {}, bets, now);
   if (talk) return { title: 'Jarvis', lines: talk.lines, suggest: talk.suggest ?? [] };
 
+  // "what does ROI mean?", "what is BTTS?", "explain X/2": the dashboard's short forms, before any rule that
+  // reacts to the word itself ("ROI" -> your results). "What is MY ROI" is about your figures, so not here.
+  // Longer requests ("explain a hedge in simple words") go to the AI, which gets the same definitions.
+  if (q.split(/\s+/).length <= 6 && !has(/\b(my|our|i|today|tonight|this week)\b/) && has(/\b(mean|means|meaning|stand for|stands for|short for|definition|abbreviation|explain)\b|^what('s| is| are) (an? |the )?[a-z0-9/ +-]{1,24}\??$/)) {
+    for (const [re, title, meaning] of TERMS) if (re.test(q)) return { ...reply(title, [meaning]), term: true };
+  }
+
   if (q === 'briefing' || has(/\b(brief( me)?|briefing|sitrep|status report|catch me up|what did i miss|good (morning|afternoon|evening))\b/)) {
     return reply('Briefing', briefing(d, ctx.state ?? {}, bets, now), ['Open bets', 'Any problems?', 'What is losing money?']);
   }
@@ -294,15 +301,14 @@ export function answer(question, ctx) {
       Math.abs(t.rate * 100 - set) <= 2 ? 'They match.' : `They differ - set BETIKA_WINNINGS_TAX=${Math.round(t.rate * 100) / 100} in .env and restart.`]);
   }
 
-  if (has(/strateg|paused/)) {
+  if (has(/strateg|paused|which model|in-?play model|both sides/)) {
     const pool = [...realBets(bets), ...firstDryRuns(bets)];
     const rows = ranked(pool, strategyOf).reverse();
     const paused = Object.entries(ctx.state?.pausedStrategies ?? {});
-    const lines = rows.length ? rows.map((r) => `${rankLine(r)}${paused.some(([k]) => k === r.k) ? ' - PAUSED (dry runs only)' : ''}`)
-      : ['No settled bets per strategy yet.'];
+    const lines = ['Real money, against what each strategy\'s edge predicted:', ...strategyReport(bets)];
+    if (rows.length) lines.push('With dry runs too (what the strategy guard judges):', ...rows.map((r) => `${rankLine(r)}${paused.some(([k]) => k === r.k) ? ' - PAUSED (dry runs only)' : ''}`));
     if (paused.length) lines.push(...paused.filter(([k]) => !rows.some((r) => r.k === k)).map(([k, why]) => `${k}: PAUSED - ${why}`));
-    lines.push('Counts real bets and dry runs together, as the strategy guard does.');
-    return reply('Strategies', lines, ['What is the strategy guard?']);
+    return reply('Strategies', lines, ['What is the strategy guard?', 'What is losing money?']);
   }
 
   if (has(/los(ing|e|t) (money|most)|worst|bleed|which.*los/)) {
@@ -382,7 +388,8 @@ export function answer(question, ctx) {
     return reply(`Results, ${p.label}`, lines, ['What is losing money?', 'Which sport is best?']);
   }
 
-  for (const [re, title, lines] of glossary(s)) if (re.test(q)) return reply(title, lines);
+  for (const [re, title, lines] of glossary(s)) if (re.test(q)) return { ...reply(title, lines), term: true };
+
 
   // unknown: the dashboard passes it to the AI brain when one is set up (src/brain.js)
   return { title: "I didn't catch that", lines: ['I only know about this bot. Try one of these:'], suggest: EXAMPLES.slice(0, 8), unknown: true };
@@ -414,13 +421,42 @@ function betLines(b, now) {
 export function forBrain(question, out) {
   if (!out || out.confirm || out.button) return false;
   if (out.unknown) return true;
-  if (out.title === 'Jarvis' || /^(Briefing|Ask me about the bot)/.test(out.title ?? '')) return false;
+  if (out.term || out.title === 'Jarvis' || /^(Briefing|Ask me about the bot)/.test(out.title ?? '')) return false;
   const q = jarvisless(String(question ?? '').toLowerCase().replace(/[’']/g, "'")).replace(/[?.!]+$/, '').trim();
   if (EXAMPLES.some((e) => e.toLowerCase().replace(/[?.!]+$/, '') === q)) return false;
   // fixtures and scores ("who's playing tonight", "Arsenal score"), not your own bets: the brain has Betika's games
   if (aboutGames(q) && !/\b(my|bets?)\b/.test(q)) return true;
   const aboutBot = /\b(my|me|i|i'm|i've|we|our|us|bot|bets?|betting|betika|odibets|sportpesa|stakes?|staked|ev|odds|profit|profits|loss|losses|losing|lost|balance|account|scans?|scanning|hedg\w*|arbs?|arbitrage|ticket|clv|settings?|strateg\w*|dad|dad's|today|yesterday|tonight|week|month|open|pending|limits?|bankroll|tax|opps?|opportunit\w*|placed|settled|steam|openers?|guard|edge)\b/.test(q);
   return !aboutBot || q.split(/\s+/).length > 4;
+}
+
+/**
+ * Each strategy on real money: settled bets, profit, ROI and what its edge predicted, with a plain verdict (under 30
+ * bets: too few to judge). Then the games where the bot backed both sides of one market as the live price swung,
+ * against its single-side bets.
+ */
+export function strategyReport(bets) {
+  const real = realBets(bets).filter(isSettled);
+  if (!real.length) return ['No settled real bets yet.'];
+  const by = new Map();
+  for (const b of real) { const k = strategyOf(b); if (!by.has(k)) by.set(k, []); by.get(k).push(b); }
+  const lines = [...by].map(([k, list]) => ({ k, t: totals(list) })).sort((a, b) => b.t.profit - a.t.profit).map(({ k, t }) => {
+    const verdict = t.settled < 30 ? 'too few bets to judge yet'
+      : t.profit >= t.expected ? 'doing at least as well as its edge predicts'
+        : t.profit >= 0 ? 'profitable, but below what its edge predicts' : 'losing - behind its edge, worth watching';
+    return `${k}: ${plural(t.settled, 'bet')}, ${signedKes(t.profit)} (ROI ${pct(t.roi)}), edge predicted ${signedKes(t.expected)} - ${verdict}.`;
+  });
+  // both sides of one market (bot's own picks, hedges and typed bets aside): "id|book|market|..." keys
+  const own = real.filter((b) => !b.hedgeOf && !b.manual && b.key);
+  const games = new Map();
+  for (const b of own) { const [id, , mk] = b.key.split('|'); const k = `${id}|${mk}`; if (!games.has(k)) games.set(k, []); games.get(k).push(b); }
+  const both = [...games.values()].filter((l) => new Set(l.map((b) => b.selection)).size > 1);
+  if (both.length) {
+    const tb = totals(both.flat()), ts = totals([...games.values()].filter((l) => !both.includes(l)).flat());
+    lines.push(`Both sides: in ${plural(both.length, 'game')} the bot backed both sides as the live price swung - ${signedKes(tb.profit)} (ROI ${pct(tb.roi)}) on ${plural(tb.settled, 'bet')}; `
+      + `its single-side bets made ${signedKes(ts.profit)} (ROI ${pct(ts.roi)}). Prices that add up to a locked or near-locked profit are why.`);
+  }
+  return lines;
 }
 
 /** "jarvis, how am i doing" -> "how am i doing"; "hey jarvis" -> "briefing". */

@@ -459,6 +459,27 @@ export class BetikaClient {
   }
 
   /**
+   * Betika's newest bets (open ones, and this week's first page), asked straight from Node with the request My Bets
+   * last made - no browser page, so it never gets in the way of a bet being placed. Null until My Bets has been
+   * opened once this run, or when Betika refuses (an expired login: the hourly check opens My Bets again).
+   */
+  async recentHistory() {
+    const req = this.lastHistoryRequest;
+    let body = null;
+    try { body = JSON.parse(req?.body ?? 'null'); } catch { /* not JSON */ }
+    if (!req || !body || typeof body !== 'object') return null;
+    const headers = { 'content-type': 'application/json', accept: 'application/json, text/plain, */*', origin: 'https://www.betika.com', referer: 'https://www.betika.com/' };
+    for (const [k, v] of Object.entries(req.headers ?? {})) if (/^(authorization|x-[a-z0-9-]+)$/i.test(k)) headers[k] = v;
+    const out = [];
+    for (const period of [...new Set([body.period, 'WEEK'].filter(Boolean))]) {
+      const res = await this.fetchImpl(req.url, { method: 'POST', headers, body: JSON.stringify({ ...body, period, page: '1' }), signal: AbortSignal.timeout(15000) });
+      if (res.status === 401 || res.status === 403) { this.lastHistoryRequest = null; return null; }
+      if (res.ok) out.push(await res.json());
+    }
+    return out.length ? out : null;
+  }
+
+  /**
    * Ask /v1/uo/bethistory for another period. From Node first (no browser cross-site rules; the
    * login token is in the body, as the page sends it), else from the page without cookies.
    */
@@ -506,6 +527,7 @@ export class BetikaClient {
         // remember the page's own history request so later pages can be asked for the same way
         if (/\/uo\/bethistory/.test(res.url()) && res.request().method() === 'POST') {
           historyRequest = { url: res.url(), body: res.request().postData(), headers: res.request().headers() };
+          this.lastHistoryRequest = historyRequest; // kept in memory only, for recentHistory()
           // the filters the page asked for (secrets removed), to learn how settled bets are requested
           let sent = null;
           try { sent = JSON.parse(res.request().postData() ?? 'null'); } catch { /* not JSON */ }

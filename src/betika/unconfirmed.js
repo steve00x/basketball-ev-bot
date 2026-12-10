@@ -106,7 +106,7 @@ export function covers(items, at) {
  * history check). Missing from a history that covers its time and over 3 hours old: 'not_placed' (statusWas keeps
  * 'unknown'; a later find still restores it). Returns { confirmed, notPlaced }.
  */
-export function settleUnconfirmed(bets, items, { now = new Date() } = {}) {
+export function settleUnconfirmed(bets, items, { now = new Date(), markMissing = true } = {}) {
   const pending = bets.filter((b) => b.live && !b.betId && (b.status === 'unknown' || (b.status === 'not_placed' && b.statusWas === 'unknown'))
     && +now - new Date(b.at) < 35 * 86_400_000);
   const claimed = new Set(bets.flatMap((b) => [b.betId, b.betIdLong].filter(Boolean).map(String)));
@@ -122,7 +122,7 @@ export function settleUnconfirmed(bets, items, { now = new Date() } = {}) {
       Object.assign(b, { status: 'placed', statusWas: 'unknown', betId: String(o.short_bet_id ?? o.bet_id), betIdLong: o.bet_id != null ? String(o.bet_id) : undefined,
         confirmedFrom: 'history', confirmedAt: new Date(now).toISOString() });
       confirmed++;
-    } else if (stakeTrusted && b.status === 'unknown' && +now - new Date(b.at) > 3 * 3_600_000 && covers(items, b.at)) {
+    } else if (markMissing && stakeTrusted && b.status === 'unknown' && +now - new Date(b.at) > 3 * 3_600_000 && covers(items, b.at)) {
       Object.assign(b, { status: 'not_placed', statusWas: 'unknown', notPlacedAt: new Date(now).toISOString() });
       notPlaced++;
     }

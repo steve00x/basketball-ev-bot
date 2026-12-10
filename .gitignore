@@ -16,3 +16,5 @@ record-*/
 betika-page-problem.png
 # Jarvis's memory: what you told it
 jarvis-memory.json*
+# daily copies of the bet logs
+backups/

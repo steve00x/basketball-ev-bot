@@ -141,3 +141,24 @@ test('jarvis small talk: answers like a person, with the bot state in it; real q
   assert.match(answer('how am I doing today', ctx()).title, /^Results, today/);
   assert.match(answer('why no bets', ctx()).title, /^Why no bets/);
 });
+
+test('short forms: what ROI, BTTS, DC, WHT and the rest mean; "my ROI" stays your figure', async () => {
+  const { answer } = await import('../src/assistant.js');
+  const ctx = { accounts: [{ name: 'main', store: { data: { bets: [] } }, s: {} }], state: {} };
+  const title = (q) => answer(q, ctx).title;
+  assert.equal(title('what does ROI mean'), 'ROI (return on investment)');
+  assert.equal(title('what is btts?'), 'BTTS (both teams to score)');
+  assert.equal(title('what does DC stand for'), 'DC (double chance)');
+  assert.equal(title('what is WHT'), 'WHT (withholding tax)');
+  assert.equal(title('what does KES mean'), 'KES (Kenyan shillings)');
+  assert.match(title('what is my roi'), /^Results/);
+});
+
+test('strategy report: real money per strategy against its edge, and both-sides games', async () => {
+  const { strategyReport } = await import('../src/assistant.js');
+  const bet = (sel, res, odds, ev = 0.05) => ({ live: true, status: 'placed', key: `g1|betika|h2h||${sel}|`, selection: sel, stake: 40, odds, ev, inPlay: true, model: 'live',
+    result: res, profit: res === 'won' ? 40 * (odds - 1) : -40, at: '2026-12-01T10:00:00Z' });
+  const lines = strategyReport([bet('A', 'won', 2.7), bet('B', 'lost', 1.8)]);
+  assert.match(lines[0], /2 bets, \+KES 28 .* too few bets to judge yet/);
+  assert.match(lines.at(-1), /^Both sides: in 1 game the bot backed both sides .* \+KES 28/);
+});

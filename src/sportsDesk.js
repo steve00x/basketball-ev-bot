@@ -16,6 +16,7 @@ const words = (t) => String(t ?? '').toLowerCase().normalize('NFD').replace(/[̀
 /** Is this question about games (fixtures, scores)? Then the AI gets the games list, not just the bot's figures. */
 export function aboutGames(q) {
   const t = String(q ?? '');
+  if (/\bwho('ll| will| is going to|'s going to) win\b/i.test(t)) return true;
   if (/\b(today|tonight|tomorrow|this weekend)\b/i.test(t) && /\b(games?|matches|football|soccer|basketball|nba|euroleague|league|fixtures?|playing)\b/i.test(t)) return true;
   return /\b(playing|plays|play tonight|score|scores|fixtures?|kick ?off|tip ?off|who (is|'s) on|vs|versus|against|leading|live games?|games? (tonight|today|tomorrow|now|on)|matches (tonight|today|tomorrow|now|on)|when do|when does|when is)\b/i.test(String(q ?? ''));
 }

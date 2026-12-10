@@ -49,3 +49,28 @@ test('settle: found bets get the ticket; missing ones are "not placed" only when
   const r2 = settleUnconfirmed([...known.map((b) => ({ ...b })), miss2], items.map((o) => ({ ...o, bet_amount: '35' })), { now });
   assert.equal(r2.notPlaced, 0); assert.equal(miss2.status, 'unknown');
 });
+
+test('recentHistory asks Betika straight from Node with My Bets\' own request; a refused login drops it', async () => {
+  const { BetikaClient } = await import('../src/betika/client.js');
+  const sent = [];
+  const fetchImpl = async (url, opts) => { sent.push({ url, h: opts.headers, b: JSON.parse(opts.body) }); return { ok: true, status: 200, json: async () => ({ bets: [] }) }; };
+  const c = new BetikaClient({ fetchImpl, log: {} });
+  assert.equal(await c.recentHistory(), null); // My Bets not opened yet
+  c.lastHistoryRequest = { url: 'https://api.betika.com/v1/uo/bethistory', body: JSON.stringify({ token: 't', period: 'ACTIVE', page: '1' }), headers: { authorization: 'Bearer x', cookie: 'no' } };
+  assert.equal((await c.recentHistory()).length, 2);
+  assert.deepEqual(sent.map((x) => x.b.period), ['ACTIVE', 'WEEK']);
+  assert.equal(sent[0].h.authorization, 'Bearer x'); assert.equal(sent[0].h.cookie, undefined);
+  c.fetchImpl = async () => ({ ok: false, status: 401 });
+  assert.equal(await c.recentHistory(), null);
+  assert.equal(c.lastHistoryRequest, null);
+});
+
+test('the quick check confirms found bets but never calls one "not placed"', () => {
+  const now = new Date('2026-12-10T12:00:00Z');
+  const known = [{ betId: 'K1', stake: 40, live: true, status: 'placed', at: '2026-12-10T05:00:00Z' }, { betId: 'K2', stake: 40, live: true, status: 'placed', at: '2026-12-10T05:10:00Z' }];
+  const old = { at: '2026-12-10T06:00:00Z', matchup: 'A @ B', stake: 40, odds: 2, live: true, status: 'unknown' };
+  const items = [{ short_bet_id: 'K1', bet_amount: '40', created: '2026-12-10 08:00:00', total_odd: '2' }, { short_bet_id: 'K2', bet_amount: '40', created: '2026-12-10 08:10:00', total_odd: '2' },
+    { short_bet_id: 'Z', bet_amount: '10', created: '2026-12-10 07:00:00', total_odd: '3' }];
+  const r = settleUnconfirmed([...known, old], items, { now, markMissing: false });
+  assert.equal(r.notPlaced, 0); assert.equal(old.status, 'unknown');
+});

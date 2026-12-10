@@ -108,3 +108,15 @@ test('the AI\'s tone and sounds are kept for the voice, hidden in the chat', asy
   assert.equal(r.say, '[cheerful] Splendid news. [chuckle] Well played.');
   forget();
 });
+
+test('the AI gets the short forms a question mentions', async () => {
+  forget();
+  let sys;
+  const f = async (url, opts) => { sys = JSON.parse(opts.body).messages[0].content; return reply('[calm] Both teams to score.')(); };
+  await think('is btts a good market for me?', [], { cfg, fetchFn: f });
+  assert.match(sys, /DASHBOARD SHORT FORMS AND TERMS:\n- BTTS \(both teams to score\)/);
+  assert.doesNotMatch(sys, /WHT \(withholding tax\)/);
+  await think('what do all the abbreviations on the dashboard mean?', [], { cfg, fetchFn: f });
+  assert.match(sys, /WHT \(withholding tax\)/);
+  forget();
+});

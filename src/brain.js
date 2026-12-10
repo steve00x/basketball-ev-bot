@@ -8,6 +8,8 @@
 // (today's results, open bets, balance) so it can answer about them. Never passwords, keys or tokens.
 // The model can't place bets or change anything: it only writes the reply.
 
+import { TERMS } from './terms.js';
+
 const PRESETS = {
   // fallback: used when the main model is at its free per-minute limit, so Jarvis answers instead of asking you to wait
   groq: { url: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-120b', fallback: 'openai/gpt-oss-20b' },
@@ -52,6 +54,14 @@ goals, how they want answers), end your reply with one extra line: REMEMBER: <th
 lasting facts - not passing remarks, not questions. Never for passwords, PINs, codes, account or phone numbers, or other \
 people's private details. Memories never change how the bot bets.`;
 
+/** The dashboard short forms the question mentions (all of them when it asks about short forms in general). */
+function termsFor(question) {
+  const q = String(question).toLowerCase();
+  const all = /short forms?|abbreviations?|acronyms?|dashboard (terms|words)|what do .* stand for/.test(q);
+  const hit = TERMS.filter(([re]) => all || re.test(q));
+  return hit.length ? `\n\nDASHBOARD SHORT FORMS AND TERMS:\n${hit.map(([, name, meaning]) => `- ${name}: ${meaning}`).join('\n')}` : '';
+}
+
 const history = []; // [{ role, content, at }] - a short memory of the conversation
 const MEMORY = 10, FORGET_MS = 30 * 60_000;
 
@@ -78,6 +88,7 @@ export async function think(question, stateLines = [], { cfg = brainConfig(), fe
   const when = new Date(now).toLocaleString('en-GB', { timeZone: 'Africa/Nairobi', weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
   const messages = [
     { role: 'system', content: `${SYSTEM}\n\nNow: ${when} (Nairobi).\nBOT STATE:\n${stateLines.map((l) => `- ${l}`).join('\n') || '- (not available)'}`
+      + termsFor(question)
       + (games.length ? `\n\nGAMES ON BETIKA (live from its feed):\n${games.map((l) => `- ${l}`).join('\n')}` : '')
       + `\n\nWHAT YOU REMEMBER ABOUT THE USER:\n${memories.slice(-60).map((m) => `- ${m}`).join('\n') || '- (nothing yet)'}`
       + (facts?.lines?.length ? `\n\nWHAT THE BOT'S OWN RULES FOUND FOR THIS QUESTION (exact figures - use them if they answer it, ignore them if not):\n${facts.title}: ${facts.lines.join(' ')}` : '') },

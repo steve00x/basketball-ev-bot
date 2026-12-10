@@ -172,7 +172,8 @@ export function startDashboard({ store, s, port = 3000, log = console, state = b
         if (brainConfig() && forBrain(q, out)) {
           // what it knows about the bot: the briefing, plus results this week and all time
           const known = [...answer('briefing', ctx).lines, ...['how am i doing this week', 'how am i doing overall']
-            .map((x) => answer(x, ctx)).filter((r) => /^Results/.test(r.title)).map((r) => `${r.title.replace(/ - .*/, '')}: ${r.lines.join(' ')}`)];
+            .map((x) => answer(x, ctx)).filter((r) => /^Results/.test(r.title)).map((r) => `${r.title.replace(/ - .*/, '')}: ${r.lines.join(' ')}`),
+            ...answer('strategies', ctx).lines.slice(0, 12).map((l) => `Strategies: ${l}`)];
           const games = desk ? await desk.brief(q).catch(() => []) : [];
           const smart = await think(q, known, { facts: out.unknown ? null : out, memories: memory.list(), games });
           // what it picked up about you ("REMEMBER: the user supports Arsenal") is kept, and shown under the reply
