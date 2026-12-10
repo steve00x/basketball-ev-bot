@@ -15,6 +15,7 @@ import { teamSimilarity } from './teamMatch.js';
 import { gameOf, hedgeRows, liveBoard, loseChance, openBets, pickOfBet, planGroup, planHedge, processing, runningBets, sportOf } from './hedge.js';
 import { botState } from './dashboard.js';
 import { isNba } from './sportradar.js';
+import { recordEvent } from './notifier.js';
 
 const CONFIRM_MS = 2 * 60_000; // a preview's price is only good for a short while
 const ALERT_AGAIN_MS = 5 * 60_000; // a hedge alert left unanswered is offered again after this, if still worth it
@@ -571,6 +572,45 @@ export class ManualBets {
    * Live bets for the dashboard: the games in play you have running bets on (this account's bet log),
    * with minute, score and stats. Betika's live listings are fetched at most every 15 s, only for sports you have bets on.
    */
+  /**
+   * Jarvis's live commentary: once a minute, how each of your running bets stands (winning, losing, a total over or
+   * under its line). A change - not the first sight - becomes a short spoken update ("Heads up: Lakers are losing
+   * now, 80-88 against the Celtics"). At most one update per bet every 3 minutes, so a see-saw game doesn't chatter;
+   * at most 3 at a time. Jarvis only (the dashboard), never Telegram.
+   */
+  async commentary() {
+    const now = +this.clock();
+    let games;
+    try { games = await this.liveBoard(this.store); } catch { return []; }
+    this.standings ??= new Map(); // "<game>|<selection>" -> { tone, text, at }
+    const said = [], seen = new Set();
+    for (const g of games) {
+      const sc = /^(\d+):(\d+)$/.exec(String(g.score ?? ''));
+      const where = `${g.home} ${sc ? `${sc[1]}-${sc[2]}` : 'v'} ${g.away}${g.clock ? `, ${[g.period, g.clock].filter(Boolean).join(' ')}` : ''}`;
+      for (const b of g.bets) {
+        if (!b.standing) continue;
+        const k = `${g.id}|${b.selection}`, last = this.standings.get(k), st = b.standing;
+        seen.add(k);
+        if (!last) { this.standings.set(k, { tone: st.tone, text: st.text, at: now }); continue; }
+        const settledNow = /^(won already|lost)/.test(st.text) && st.text.split(' ')[0] !== last.text.split(' ')[0];
+        if (st.tone === last.tone && !settledNow) continue;
+        if (now - last.at < 3 * 60_000 && !settledNow) continue;
+        this.standings.set(k, { tone: st.tone, text: st.text, at: now });
+        const who = b.kind === 'yours' ? 'your bet' : b.kind === 'bot' ? "the bot's bet" : `the ${b.kind}`;
+        const hedged = b.hedged ? " It's hedged." : '';
+        said.push(st.tone === 'bad'
+          ? `Heads up: ${who} on ${b.selection} is ${st.text} - ${where}.${hedged}`
+          : st.tone === 'good' && last.tone === 'bad'
+            ? `Good news: ${who} on ${b.selection} is ${st.text} again - ${where}.`
+            : `${b.selection} (${who}): ${st.text} - ${where}.${hedged}`);
+      }
+    }
+    for (const k of this.standings.keys()) if (!seen.has(k)) this.standings.delete(k); // game over or bet settled
+    if (said.length > 3) said.splice(2, said.length, `...and ${said.length - 2} more of your live bets changed - ask me "how are my live bets?"`);
+    for (const t of said) recordEvent(t, new Date(now));
+    return said;
+  }
+
   async liveBoard(store = this.store) {
     const now = this.clock();
     const running = runningBets(store.data.bets ?? [], now);

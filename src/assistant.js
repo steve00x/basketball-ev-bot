@@ -5,6 +5,7 @@
 import { clv, clvSummary, sportLabel, marketLabel, strategyOf, warnings, taxCheck } from './insights.js';
 import { finalOutcome, firstDryRuns } from './settle.js';
 import { accountData } from './dashboard.js';
+import { aboutGames } from './sportsDesk.js';
 
 const pct = (x, d = 1) => (x == null || !Number.isFinite(x) ? '-' : `${x > 0 ? '+' : ''}${(x * 100).toFixed(d)}%`);
 const kes = (x) => (x == null || !Number.isFinite(Number(x)) ? '-' : `KES ${Math.round(Number(x) * 100) / 100}`);
@@ -416,6 +417,8 @@ export function forBrain(question, out) {
   if (out.title === 'Jarvis' || /^(Briefing|Ask me about the bot)/.test(out.title ?? '')) return false;
   const q = jarvisless(String(question ?? '').toLowerCase().replace(/[’']/g, "'")).replace(/[?.!]+$/, '').trim();
   if (EXAMPLES.some((e) => e.toLowerCase().replace(/[?.!]+$/, '') === q)) return false;
+  // fixtures and scores ("who's playing tonight", "Arsenal score"), not your own bets: the brain has Betika's games
+  if (aboutGames(q) && !/\b(my|bets?)\b/.test(q)) return true;
   const aboutBot = /\b(my|me|i|i'm|i've|we|our|us|bot|bets?|betting|betika|odibets|sportpesa|stakes?|staked|ev|odds|profit|profits|loss|losses|losing|lost|balance|account|scans?|scanning|hedg\w*|arbs?|arbitrage|ticket|clv|settings?|strateg\w*|dad|dad's|today|yesterday|tonight|week|month|open|pending|limits?|bankroll|tax|opps?|opportunit\w*|placed|settled|steam|openers?|guard|edge)\b/.test(q);
   return !aboutBot || q.split(/\s+/).length > 4;
 }

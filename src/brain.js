@@ -37,8 +37,9 @@ Your voice shows emotion: start every reply with exactly one tone in square brac
 Where it is natural you may add one sound in brackets mid-reply, such as [chuckle] or [sigh]; at most one. Use square \
 brackets for nothing else. Be sincere: concerned about losses or risk, glad about wins, never mocking.
 You can talk about anything - general knowledge, sport, maths, advice, chat. Get facts right: if you are not sure, say so \
-rather than guess. You have no internet access, so for very recent news, live scores or today's fixtures say your knowledge \
-may be out of date.
+rather than guess. You have no internet access. For games, use GAMES ON BETIKA below when it is there - it is live from \
+Betika's feed: fixtures, start times (Nairobi), live scores and Betika's prices; never invent a score or a fixture. For other \
+recent news, say your knowledge may be out of date.
 About the bot: use ONLY the facts in the BOT STATE below; if a number is not there, say you don't have it - never invent results, \
 odds, balances or bets. You cannot place bets, change settings or start/stop the bot. To place a bet the user says "bet on <team> \
 <market> for <amount>" and confirms it. If asked to do something you can't, say so and say how they can.
@@ -71,12 +72,13 @@ export function tidy(text) {
  * suggest } or null when the brain is off; throws nothing - failures come back with failed: true and a reply saying
  * what went wrong (the dashboard then shows the rules' answer instead, if there is one).
  */
-export async function think(question, stateLines = [], { cfg = brainConfig(), fetchFn = fetch, now = new Date(), facts = null, memories = [] } = {}) {
+export async function think(question, stateLines = [], { cfg = brainConfig(), fetchFn = fetch, now = new Date(), facts = null, memories = [], games = [] } = {}) {
   if (!cfg) return null;
   while (history.length && +now - history[0].at > FORGET_MS) history.shift();
   const when = new Date(now).toLocaleString('en-GB', { timeZone: 'Africa/Nairobi', weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
   const messages = [
     { role: 'system', content: `${SYSTEM}\n\nNow: ${when} (Nairobi).\nBOT STATE:\n${stateLines.map((l) => `- ${l}`).join('\n') || '- (not available)'}`
+      + (games.length ? `\n\nGAMES ON BETIKA (live from its feed):\n${games.map((l) => `- ${l}`).join('\n')}` : '')
       + `\n\nWHAT YOU REMEMBER ABOUT THE USER:\n${memories.slice(-60).map((m) => `- ${m}`).join('\n') || '- (nothing yet)'}`
       + (facts?.lines?.length ? `\n\nWHAT THE BOT'S OWN RULES FOUND FOR THIS QUESTION (exact figures - use them if they answer it, ignore them if not):\n${facts.title}: ${facts.lines.join(' ')}` : '') },
     ...history.map(({ role, content }) => ({ role, content })),

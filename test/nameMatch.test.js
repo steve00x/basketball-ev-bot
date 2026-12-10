@@ -58,3 +58,14 @@ test('NC = North Carolina, VMI = Virginia Military, Vitória SC = Guimarães (sc
   }
   assert.ok(teamSimilarity('NC State Wolfpack', 'North Carolina A&T Aggies') < 0.75); // different schools stay apart
 });
+
+test('Betika short forms seen failing now match; look-alike schools stay apart', () => {
+  const same = [['Lafayette Leopards', 'Lafayette College'], ['Southern Jaguars', 'Southern Univ.'], ['Grand Canyon Antelopes', 'Gr. Canyon Lopes'],
+    ['UL Monroe Warhawks', 'ULM'], ['Louisiana Monroe Warhawks', 'ULM'], ['UIC Flames', 'Illinois Chicago'], ['Fort Wayne Mastodons', 'IPFW'],
+    ['UMBC Retrievers', 'Maryland Baltimore'], ['GW Revolutionaries', 'G. Washington'], ['Queens University Royals', 'Queens (NC) Royals'],
+    ['TVB Stuttgart', '1898 Stuttgart']];
+  for (const [a, b] of same) assert.ok(teamSimilarity(a, b) >= 0.9, `${a} = ${b}`);
+  const apart = [['Southern Miss Golden Eagles', 'Southern Univ.'], ['Georgia Southern Eagles', 'Southern Univ.'], ['Illinois Fighting Illini', 'Illinois Chicago'],
+    ['Louisiana Ragin Cajuns', 'ULM'], ['Washington Huskies', 'GW Revolutionaries'], ['Lafayette Leopards', 'Louisiana Lafayette']];
+  for (const [a, b] of apart) assert.ok(teamSimilarity(a, b) < 0.75, `${a} != ${b}`);
+});

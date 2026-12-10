@@ -44,6 +44,21 @@ export class BetikaExecutor {
     if (this.s.betikaLive && !opp.dryRunOnly && bal?.amount != null && Date.now() - new Date(bal.at) < 20 * 60_000 && bal.amount < stake) {
       return 'insufficient_balance';
     }
+    // daily stop-loss: down DAILY_LOSS_LIMIT on today's settled bets - no more of the bot's own bets until midnight
+    // (hedges of open bets still go ahead: they cut risk). Told once a day.
+    if (this.s.dailyLossLimit > 0 && this.s.betikaLive && !opp.dryRunOnly) {
+      const down = this.store.lossToday();
+      if (down >= this.s.dailyLossLimit) {
+        const day = new Date().toDateString();
+        if (this.stopLossDay !== day) {
+          this.stopLossDay = day;
+          const msg = `${this.title}: daily stop-loss - down KES ${down} today (limit KES ${this.s.dailyLossLimit}, DAILY_LOSS_LIMIT). No more bets of the bot's own until midnight; auto-hedges still run.`;
+          this.log.warn?.(msg);
+          this.notify(msg).catch(() => {});
+        }
+        return 'daily_loss_limit';
+      }
+    }
     const today = this.store.liveBetsToday(LIVE_STATUSES);
     if (today.length >= this.s.betikaMaxBetsPerDay) return 'daily_bet_limit';
     if (today.reduce((a, b) => a + b.stake, 0) + stake > this.s.betikaDailyStakeLimit) return 'daily_stake_limit';

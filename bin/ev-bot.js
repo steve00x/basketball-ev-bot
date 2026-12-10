@@ -26,6 +26,7 @@ import { OdiBetsClient, OdiBetsSite, attachOdiBets, odibetsPickFor } from '../sr
 import { attachBetikaOdds } from '../src/betika/odds.js';
 import { settlePending } from '../src/settle.js';
 import { applyHistory, historyShape, matchHistory, statusWords } from '../src/betika/history.js';
+import { historyBets, settleUnconfirmed } from '../src/betika/unconfirmed.js';
 import { OddsPapi, OddsPapiError, mergeEvents, summarizeAccount } from '../src/oddsPapi.js';
 import { teamSimilarity } from '../src/teamMatch.js';
 import { ManualBets } from '../src/manualBet.js';
@@ -256,7 +257,9 @@ async function scan() {
       setInterval(async () => {
         if (watching || stopping) return;
         watching = true;
-        try { await bets.watchHedges(); } catch (e) { log.warn(`hedge alerts: ${e.message}`); } finally { watching = false; }
+        try { await bets.watchHedges(); } catch (e) { log.warn(`hedge alerts: ${e.message}`); }
+        // Jarvis's live commentary on your running bets (dashboard only)
+        try { await bets.commentary(); } catch (e) { log.warn(`commentary: ${e.message}`); } finally { watching = false; }
       }, s.hedgeAlertSeconds * 1000).unref();
       log.info(`hedge alerts: on - open live bets checked every ${s.hedgeAlertSeconds}s`);
     }
@@ -463,12 +466,27 @@ async function refreshBalance(client, store, log) {
 }
 
 /** Read Betika's My Bets and record its status/payout on our placed bets. Returns the raw bodies. */
+let historyShapeLogged = false;
 async function checkBetikaHistory(client, store, log) {
-  const open = store.data.bets.filter((b) => b.live && b.status === 'placed' && b.betId && !['won', 'lost', 'void'].includes(b.betikaStatus));
-  if (!open.length) return [];
-  const bodies = await client.betHistory({ want: open.map((b) => b.betId) });
+  // bets Betika never confirmed ("being processed"): looked up by stake, time, odds and teams (last 35 days)
+  const unconfirmed = store.data.bets.filter((b) => b.live && !b.betId && b.status === 'unknown' && Date.now() - new Date(b.at) < 35 * 86_400_000);
+  let open = store.data.bets.filter((b) => b.live && b.status === 'placed' && b.betId && !['won', 'lost', 'void'].includes(b.betikaStatus));
+  if (!open.length && !unconfirmed.length) return [];
+  const bodies = await client.betHistory({ want: unconfirmed.length ? null : open.map((b) => b.betId) });
+  const items = historyBets(bodies);
+  if (!historyShapeLogged && items.length) {
+    historyShapeLogged = true; // field names and types only - no values
+    log.info(`betika history: ${items.length} bets read; fields: ${JSON.stringify(historyShape(items[0])).slice(0, 900)}`);
+  }
+  let n = 0;
+  if (unconfirmed.length) {
+    const r = settleUnconfirmed(store.data.bets, items);
+    n += r.confirmed + r.notPlaced;
+    log.info(`betika history: ${unconfirmed.length} unconfirmed bets - ${r.confirmed} found in My Bets, ${r.notPlaced} not there (never placed), ${unconfirmed.length - r.confirmed - r.notPlaced} still unclear${r.stakeTrusted ? '' : ' (not marking any as never placed until Betika\'s stake field is checked against known tickets)'}`);
+    open = store.data.bets.filter((b) => b.live && b.status === 'placed' && b.betId && !['won', 'lost', 'void'].includes(b.betikaStatus));
+  }
   const found = matchHistory(bodies, open.map((b) => ({ short: b.betId, long: b.betIdLong })));
-  const n = applyHistory(store.data.bets, found);
+  n += applyHistory(store.data.bets, found);
   if (n) store.save();
   const bad = store.data.bets.filter((b) => b.mismatch);
   log.info(`betika history: ${found.size} of ${open.length} open tickets found, ${n} updated`

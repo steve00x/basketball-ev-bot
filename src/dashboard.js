@@ -11,6 +11,7 @@ import { arbBoard, marketName } from './arbs.js';
 import { events } from './notifier.js';
 import { brainConfig, speak, think } from './brain.js';
 import { Memory, memoryCommand } from './memory.js';
+import { SportsDesk } from './sportsDesk.js';
 
 /** Live status the scan loop updates; the dashboard reads it. */
 export const botState = {
@@ -120,6 +121,9 @@ export function accountData(accounts, name, state = botState, now = new Date()) 
 export function startDashboard({ store, s, port = 3000, log = console, state = botState, reload = false,
   host = s?.dashboardHost || '127.0.0.1', key = s?.dashboardKey || '', accounts = null, bets = null, memory = new Memory() }) {
   const accts = accounts?.length ? accounts : [{ name: 'main', store, s }];
+  // Betika's fixtures and live scores for Jarvis (the bet commands' feed)
+  const desk = bets?.feed ? new SportsDesk({ feed: bets.feed, sports: bets.sports ?? ['soccer', 'basketball'], log }) : null;
+  if (desk && brainConfig()) desk.warm();
   if (!LOCAL_HOSTS.has(host) && String(key).length < 16) {
     log.error?.('dashboard: DASHBOARD_HOST opens it to other devices, so DASHBOARD_KEY must be set (16+ random characters) - showing it on this PC only');
     host = '127.0.0.1';
@@ -169,7 +173,8 @@ export function startDashboard({ store, s, port = 3000, log = console, state = b
           // what it knows about the bot: the briefing, plus results this week and all time
           const known = [...answer('briefing', ctx).lines, ...['how am i doing this week', 'how am i doing overall']
             .map((x) => answer(x, ctx)).filter((r) => /^Results/.test(r.title)).map((r) => `${r.title.replace(/ - .*/, '')}: ${r.lines.join(' ')}`)];
-          const smart = await think(q, known, { facts: out.unknown ? null : out, memories: memory.list() });
+          const games = desk ? await desk.brief(q).catch(() => []) : [];
+          const smart = await think(q, known, { facts: out.unknown ? null : out, memories: memory.list(), games });
           // what it picked up about you ("REMEMBER: the user supports Arsenal") is kept, and shown under the reply
           const noted = (smart?.learned ?? []).map((t) => memory.add(t, { by: 'jarvis' }).note).filter(Boolean);
           if (smart && noted.length) smart.noted = noted;
@@ -265,6 +270,7 @@ details.tv{margin-top:8px}details.tv summary{cursor:pointer;color:var(--mut);fon
 .chat-form{display:flex;gap:8px}.chat-form input{flex:1;min-width:0;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
 .chat-form button,.chips button{font:inherit;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);cursor:pointer}
 .chat-form button{padding:8px 14px;background:var(--acc);color:#fff;border-color:var(--acc);font-weight:600}
+@keyframes flash{0%{box-shadow:0 0 0 3px var(--acc)}100%{box-shadow:0 0 0 0 transparent}}section.flash{animation:flash 2.2s ease-out}
 .jarvis{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:10px}.jarvis button{font:inherit;padding:7px 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
 .jarvis button.on{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}.jarvis label{display:flex;align-items:center;gap:6px;cursor:pointer}.jarvis .muted{font-size:12px}
 .msg.jv{border-left:3px solid var(--acc)}.msg.jv .tt{color:var(--acc)}
@@ -353,11 +359,51 @@ function resultTile(k, r) {
 const statusClass = (s) => s === 'placed' ? 'pos' : (s === 'rejected' || s === 'error' || s === 'unknown') ? 'neg' : 'muted';
 let account = (() => { try { return localStorage.getItem('evbot-account') || 'main'; } catch { return 'main'; } })();
 function chips(list) { const c = $('chips'); c.replaceChildren(); for (const q of list) { const b = el('button', q); b.type = 'button'; b.onclick = () => ask(q); c.append(b); } }
+// ---- Jarvis moves the page: "show me the hedges", "go to recent bets", "I want to see arbitrage", "scroll down",
+// "back to the top". The section is scrolled to and lit up for a moment; nothing is asked of the bot.
+const PLACES = [
+  [/hedg/, 'Hedges', 'the hedges'],
+  [/arb/, 'Arbitrage', 'arbitrage'],
+  [/live/, 'Live bets', 'your live bets'],
+  [/^bets$|(recent|last|latest|all|my|placed|past) bets|bets? (list|history|table)|history/, 'Recent bets', 'your recent bets'],
+  [/opportunit|\\+ ?ev|\\bev\\b|value bets|edges?\\b|picks/, 'Current +EV opportunities', 'the current opportunities'],
+  [/strateg|by sport|by market|breakdown/, 'Profit by strategy', 'profit by strategy, sport and market'],
+  [/profit|chart|graph|curve/, 'Profit over settled bets', 'the profit chart'],
+  [/jarvis|chat/, 'Jarvis', 'the chat'],
+  [/^(the )?(top|start|beginning|summary|tiles|overview|dashboard)$/, null, 'the top'],
+  [/^(the )?(bottom|end)$/, 'Recent bets', 'the bottom'],
+];
+const NAV = /^(?:please |can you |could you |now )?(?:show(?: me)?|take me to|go(?: back)? to|scroll(?: down| up| back)?(?: to)?|move to|open|jump to|where (?:is|are)|let me see|i want to see|i'd like to see|bring up|back to)\\s+(?:the |my )?(.+?)[.!?]*$/i;
+function sectionOf(label) {
+  if (!label) return null;
+  const h = [...document.querySelectorAll('section h2')].find((x) => x.textContent.trim().startsWith(label));
+  return h ? h.closest('section') : null;
+}
+function goTo(q) {
+  const s = q.toLowerCase().trim().replace(/[.!?]+$/, '');
+  if (/^(scroll )?(down|lower)( a bit| more)?$/.test(s) || /^scroll down$/.test(s)) { window.scrollBy({ top: innerHeight * 0.8, behavior: 'smooth' }); return 'Scrolling down.'; }
+  if (/^(scroll )?up( a bit| more)?$/.test(s)) { window.scrollBy({ top: -innerHeight * 0.8, behavior: 'smooth' }); return 'Scrolling up.'; }
+  const m = NAV.exec(s);
+  if (!m) return null;
+  const want = m[1].trim();
+  const p = PLACES.find(([re]) => re.test(want));
+  if (!p) return null;
+  if (p[2] === 'the top') { window.scrollTo({ top: 0, behavior: 'smooth' }); return 'Back to the top.'; }
+  const sec = sectionOf(p[1]);
+  if (!sec) return null;
+  if (p[2] === 'the bottom') { window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }); return 'Down to the bottom.'; }
+  sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  sec.classList.remove('flash'); void sec.offsetWidth; sec.classList.add('flash');
+  setTimeout(() => sec.classList.remove('flash'), 2200);
+  return 'Here ' + (/s$/.test(p[2]) && !/^(the profit|profit)/.test(p[2]) ? 'are ' : 'is ') + p[2] + '.';
+}
 async function ask(q) {
   q = String(q || '').trim(); if (!q) return;
   const log = $('chatlog'); log.append(el('div', q, 'msg me')); $('chatq').value = '';
   // "Jarvis, bet on ..." works like "bet on ..."; the name alone asks for a briefing
   const asked = q.replace(/^(hey |hi |ok |okay )?jarvis[ ,.!?:-]*/i, '') || 'briefing';
+  const went = goTo(asked);
+  if (went) { const m = el('div', null, 'msg bot'); m.append(el('p', went)); log.append(m); log.scrollTop = log.scrollHeight; jsay(went); return; }
   const wait = el('div', 'Thinking...', 'msg bot muted'); log.append(wait); log.scrollTop = log.scrollHeight;
   let r; try { r = await (await fetch('/api/ask?account=' + encodeURIComponent(account) + '&q=' + encodeURIComponent(asked), { cache: 'no-store' })).json(); }
   catch { r = { title: 'Bot not reachable', lines: ['Is the bot running?'], suggest: [] }; }
@@ -418,9 +464,9 @@ function sayable(t) {
 // as how to say what follows. Nothing matched: its natural voice.
 const TAG = /\\[[^\\]]{1,30}\\]/g;
 function moodOf(t) {
-  if (/\\b(stopped|halted|failed|error|rejected|critical|lost|losing|minus|could not|can't reach|not reachable|limit reached|warning)\\b/i.test(t)) return '[concerned]';
+  if (/\\b(stopped|halted|failed|error|rejected|critical|lost|losing|minus|could not|can't reach|not reachable|limit reached|warning|heads up|stop-loss|behind)\\b/i.test(t)) return '[concerned]';
   if (/\\b(heard the odds|why did|joke)\\b/i.test(t)) return '[playful]';
-  if (/\\b(won|profit locked|locked in|plus [0-9]|excellent|glad|placed|well done)\\b/i.test(t)) return '[cheerful]';
+  if (/\\b(won|profit locked|locked in|plus [0-9]|excellent|glad|placed|well done|good news|winning now)\\b/i.test(t)) return '[cheerful]';
   if (/\\b(good (morning|afternoon|evening|night)|hello|welcome|online|thank|my pleasure|any time|right here|at your service)\\b/i.test(t)) return '[warm]';
   return '';
 }
@@ -521,13 +567,16 @@ function jarvisEvents(list) {
   if (lastEvent == null || top < lastEvent) { lastEvent = top; return; } // page just opened (or the bot restarted): only newer news
   const fresh = list.filter((e) => e.id > lastEvent); lastEvent = top;
   const log = $('chatlog');
+  const spoken = [];
   for (const e of fresh) {
     const lines = String(e.text).split('\\n').filter(Boolean);
     const m = el('div', null, 'msg bot jv'); m.append(el('div', 'Jarvis: ' + lines[0], 'tt'));
     for (const line of lines.slice(1, 8)) m.append(el('p', line));
     log.append(m);
-    jsay(lines.slice(0, 2).join('. '));
+    spoken.push(lines.slice(0, 2).join('. '));
   }
+  // all fresh news in one go: one by one, each would cut the one before off
+  if (spoken.length) jsay(spoken.slice(-4).join(' ... '));
   while (log.children.length > 40) log.firstChild.remove();
   log.scrollTop = log.scrollHeight;
 }

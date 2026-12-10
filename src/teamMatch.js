@@ -17,6 +17,8 @@ const TOKEN_SYNONYMS = {
   cologne: 'koln', mg: 'monchengladbach', nw: 'northwestern', rn: 'rhein neckar', lions: 'lowen',
   tenn: 'tennessee', unc: 'north carolina', nc: 'north carolina', vmi: 'virginia military', nku: 'northern kentucky', utep: 'texas el paso',
   utsa: 'texas san antonio', uab: 'alabama birmingham', ucf: 'central florida', fiu: 'florida int',
+  // seen failing on Betika: "IPFW" (Purdue Fort Wayne), "UMBC", "GW", "UIC", "ULM"
+  ipfw: 'fort wayne', umbc: 'maryland baltimore county', gw: 'george washington', uic: 'illinois chicago', ulm: 'louisiana monroe',
 };
 
 // Removed from the name itself; women's / youth status is compared separately (see qualifiers).
@@ -53,6 +55,13 @@ export const ALIASES = {
   'fenerbahce istanbul': 'fenerbahce', 'galatasaray istanbul': 'galatasaray', 'besiktas istanbul': 'besiktas',
   // NCAA
   'miami florida': 'miami hurricanes', 'miami fl': 'miami hurricanes',
+  // seen failing on Betika: whole names that are certainly the same school / club
+  'lafayette college': 'lafayette leopards', 'southern univ': 'southern jaguars', 'southern university': 'southern jaguars',
+  'gr canyon lopes': 'grand canyon antelopes', 'grand canyon lopes': 'grand canyon antelopes',
+  'ul monroe': 'louisiana monroe', 'ul monroe warhawks': 'louisiana monroe warhawks',
+  'queens nc royals': 'queens university royals', 'queens nc': 'queens university',
+  // Handball: TVB 1898 Stuttgart
+  '1898 stuttgart': 'tvb stuttgart', 'tvb 1898 stuttgart': 'tvb stuttgart',
   // Portugal: Vitória SC is Vitória de Guimarães ("Guimaraes" on Betika)
   'vitoria sc': 'vitoria guimaraes', 'vitoria de guimaraes': 'vitoria guimaraes', 'guimaraes': 'vitoria guimaraes',
   // Ice hockey

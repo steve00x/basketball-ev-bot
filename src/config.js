@@ -38,6 +38,7 @@ export const ACCOUNT_KEYS = {
   BETIKA_LIVE: ['betikaLive', 'bool'], LIVE_BETS_LIVE: ['liveBetsLive', 'bool'],
   BETIKA_FIXED_STAKE: ['betikaFixedStake', 'num'], BETIKA_MIN_STAKE: ['betikaMinStake', 'num'], BETIKA_MAX_STAKE: ['betikaMaxStake', 'num'],
   BETIKA_DAILY_STAKE_LIMIT: ['betikaDailyStakeLimit', 'num'], BETIKA_MAX_BETS_PER_DAY: ['betikaMaxBetsPerDay', 'num'], BANKROLL: ['bankroll', 'num'],
+  DAILY_LOSS_LIMIT: ['dailyLossLimit', 'num'],
 };
 export function accountSettings(base, name, dir = '.') {
   if (!/^[a-z0-9_-]{1,20}$/i.test(name) || name === 'main') throw new SettingsError(`BETIKA_ACCOUNTS: "${name}" is not a usable account name (letters, digits, - or _)`);
@@ -218,6 +219,7 @@ export const DEFAULTS = Object.freeze({
   arbMaxMargin: 0.1,    // above +10% it's almost always a misread or stale price: skipped
   fastScanSports: ['basketball'],
   betikaDailyStakeLimit: 2000,
+  dailyLossLimit: 300,          // stop-loss: once settled bets placed today are down this much (KES), no more of the bot's own bets until midnight; 0 = off
   betikaMaxBetsPerDay: 10,
   betikaSelectors: '',
   betikaSessionDir: '.betika-session',
@@ -367,6 +369,7 @@ export function settingsFromEnv(dotenv = '.env', overrides = {}) {
     arbMaxMargin: num('ARB_MAX_MARGIN', d.arbMaxMargin),
     fastScanSports: list('FAST_SCAN_SPORTS', d.fastScanSports).map((x) => x.toLowerCase()),
     betikaDailyStakeLimit: num('BETIKA_DAILY_STAKE_LIMIT', d.betikaDailyStakeLimit),
+    dailyLossLimit: num('DAILY_LOSS_LIMIT', d.dailyLossLimit),
     betikaMaxBetsPerDay: num('BETIKA_MAX_BETS_PER_DAY', d.betikaMaxBetsPerDay),
     betikaSelectors: str('BETIKA_SELECTORS', ''),
     betikaSessionDir: str('BETIKA_SESSION_DIR', d.betikaSessionDir),
@@ -392,7 +395,7 @@ export function withoutSoccer(s) {
 
 export function validateSettings(s) {
   const fail = (m) => { throw new SettingsError(m); };
-  const finite = ['guardMinBets', 'guardMinClv', 'guardWindow', 'guardMinBetsInPlay', 'openersPollSeconds', 'openersWindowMinutes', 'soccerModelMinEv', 'soccerModelMaxEv', 'periodHoursBefore', 'periodRefreshMinutes', 'periodGamesPerScan', 'periodDailyCredits', 'liveModelMinEv', 'liveModelMaxMinute', 'liveModelQuietMinutes', 'liveModelMaxAnchorHours', 'steamMinMove', 'steamWindowMinutes', 'steamWatchMinutes', 'steamPollSeconds', 'steamMaxEvents', 'steamDailyCredits', 'liveMaxEv', 'liveScoreSettleSeconds', 'settleIntervalMinutes', 'livePollSeconds', 'liveIdleCheckSeconds', 'liveMinEv', 'liveMaxOddsAgeSeconds', 'liveMaxHoursSinceStart', 'oddsPapiWhenFewerThan', 'oddsPapiMinIntervalMinutes', 'oddsPapiRequestsPerScan', 'teamTotalsMinEv', 'teamTotalsMaxDistance', 'altTotalsMinEv', 'altTotalsMaxDistance', 'fastScanMinutes', 'fastPollSeconds', 'hedgeAlertSeconds', 'autoHedgeMinLoseChance', 'autoHedgeMinSave', 'autoHedgeMaxStakeX', 'autoLockMinProfit', 'autoLockMaxStakeX', 'sportradarMonthlyCalls', 'arbStake', 'arbMinMargin', 'arbMaxMargin', 'minEv', 'minDecimalOdds', 'maxDecimalOdds', 'maxHoursToStart', 'maxLineAgeSeconds', 'bankroll',
+  const finite = ['guardMinBets', 'guardMinClv', 'guardWindow', 'guardMinBetsInPlay', 'openersPollSeconds', 'openersWindowMinutes', 'soccerModelMinEv', 'soccerModelMaxEv', 'periodHoursBefore', 'periodRefreshMinutes', 'periodGamesPerScan', 'periodDailyCredits', 'liveModelMinEv', 'liveModelMaxMinute', 'liveModelQuietMinutes', 'liveModelMaxAnchorHours', 'steamMinMove', 'steamWindowMinutes', 'steamWatchMinutes', 'steamPollSeconds', 'steamMaxEvents', 'steamDailyCredits', 'liveMaxEv', 'liveScoreSettleSeconds', 'settleIntervalMinutes', 'livePollSeconds', 'liveIdleCheckSeconds', 'liveMinEv', 'liveMaxOddsAgeSeconds', 'liveMaxHoursSinceStart', 'oddsPapiWhenFewerThan', 'oddsPapiMinIntervalMinutes', 'oddsPapiRequestsPerScan', 'teamTotalsMinEv', 'teamTotalsMaxDistance', 'altTotalsMinEv', 'altTotalsMaxDistance', 'fastScanMinutes', 'fastPollSeconds', 'hedgeAlertSeconds', 'autoHedgeMinLoseChance', 'autoHedgeMinSave', 'autoHedgeMaxStakeX', 'autoLockMinProfit', 'autoLockMaxStakeX', 'dailyLossLimit', 'sportradarMonthlyCalls', 'arbStake', 'arbMinMargin', 'arbMaxMargin', 'minEv', 'minDecimalOdds', 'maxDecimalOdds', 'maxHoursToStart', 'maxLineAgeSeconds', 'bankroll',
     'kellyFraction', 'maxStakePct', 'pollSeconds', 'betikaMinStake', 'betikaMaxStake', 'betikaFixedStake',
     'betikaDailyStakeLimit', 'betikaMaxBetsPerDay'];
   for (const k of finite) if (!Number.isFinite(s[k])) fail(`setting ${k} is not a number: ${s[k]}`);

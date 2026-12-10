@@ -84,6 +84,18 @@ export class Store {
     return this.data.bets.filter((b) => b.live && statuses.has(b.status) && new Date(b.at) >= midnight);
   }
 
+  /**
+   * Net loss (KES, positive = down) on real bets placed today that have a result: Betika's own figure when it has
+   * one, else ours. Open bets don't count yet. For the daily stop-loss.
+   */
+  lossToday(now = new Date()) {
+    const midnight = new Date(now); midnight.setHours(0, 0, 0, 0);
+    const outcome = (b) => ({ won: 'won', lost: 'lost', void: 'push' })[b.betikaStatus] ?? b.result;
+    const net = this.data.bets.filter((b) => b.live && new Date(b.at) >= midnight && ['won', 'lost', 'push'].includes(outcome(b)))
+      .reduce((t, b) => t + (b.betikaProfit ?? b.profit ?? 0), 0);
+    return Math.round(-net * 100) / 100;
+  }
+
   recordBet(bet) {
     this.data.bets.push(bet);
     this.save();
