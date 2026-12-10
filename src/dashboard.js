@@ -400,6 +400,7 @@ function goTo(q) {
 }
 async function ask(q) {
   q = String(q || '').trim(); if (!q) return;
+  const gen = ++askGen; jHushUntil = 0; // a newer question (or calling Jarvis) silences this one's answer
   const log = $('chatlog'); log.append(el('div', q, 'msg me')); $('chatq').value = '';
   // "Jarvis, bet on ..." works like "bet on ..."; the name alone asks for a briefing
   const asked = q.replace(/^(hey |hi |ok |okay )?jarvis[ ,.!?:-]*/i, '') || 'briefing';
@@ -416,6 +417,7 @@ async function ask(q) {
   log.append(m); while (log.children.length > 40) log.firstChild.remove();
   log.scrollTop = log.scrollHeight;
   if (r.suggest && r.suggest.length) chips(r.suggest);
+  if (gen !== askGen) return;
   // r.say: the AI's reply with its tone ("[cheerful] ..."); otherwise the tone is guessed from the words
   jsay((r.say || (r.title === 'Jarvis' ? [] : [r.title]).concat((r.lines || []).slice(0, 6)).join('. ')) + (r.confirm ? '. Say confirm to place it, or cancel.' : ''));
 }
@@ -450,7 +452,7 @@ $('chatform').addEventListener('submit', (e) => { e.preventDefault(); ask($('cha
 // (Chrome / Edge send the audio to Google / Microsoft to turn it into text). Bets still need "confirm" or the button.
 // The voice: natural speech from the AI service when it has one (only the words Jarvis says are sent), else the
 // browser's best voice.
-let pendingBet = null, pendingAt = 0, jSpokeAt = 0, lastEvent = null, voiceOn = false, voiceReady = false;
+let pendingBet = null, pendingAt = 0, jSpokeAt = 0, jHushUntil = 0, askGen = 0, jSaid = '', lastEvent = null, voiceOn = false, voiceReady = false;
 try { voiceOn = localStorage.getItem('evbot-voice') === '1'; } catch {}
 $('jvoice').checked = voiceOn;
 function sayable(t) {
@@ -511,7 +513,7 @@ function browserSay(text) {
 // the natural voice: the bot turns each piece into speech (Groq's Orpheus) while the previous one plays
 let natural = true, naturalRetry = 0, jAudio = null, jBusy = false, jGen = 0;
 function jSpeaking() { return jBusy || !!(window.speechSynthesis && speechSynthesis.speaking); }
-function jstop() { jGen++; jBusy = false; if (jAudio) { jAudio.pause(); jAudio = null; } if (window.speechSynthesis) speechSynthesis.cancel(); }
+function jstop() { jGen++; jBusy = false; jSaid = ''; if (jAudio) { jAudio.pause(); jAudio = null; } if (window.speechSynthesis) speechSynthesis.cancel(); }
 async function clip(t) {
   try {
     const r = await fetch('/api/speak?t=' + encodeURIComponent(t), { cache: 'no-store' });
@@ -523,7 +525,7 @@ async function clip(t) {
   return null;
 }
 async function jsay(text) {
-  if (!voiceOn || !text) return;
+  if (!voiceOn || !text || Date.now() < jHushUntil) return;
   jstop(); const gen = jGen;
   // the tone: the AI's own ("[cheerful] ..."), else guessed from the words; it goes in front of every piece, since
   // each piece is spoken separately
@@ -533,6 +535,7 @@ async function jsay(text) {
   const tone = lead ? lead[1] : moodOf(said);
   const parts = sentences(said);
   if (!parts.length) return;
+  jSaid = said.toLowerCase();
   if (!natural && Date.now() > naturalRetry) natural = true;
   if (!natural) return browserSay(parts.join(' '));
   jBusy = true;
@@ -547,7 +550,7 @@ async function jsay(text) {
     URL.revokeObjectURL(url);
     if (gen !== jGen) { drop(i + 1); return; }
   }
-  jAudio = null; jBusy = false; jSpokeAt = Date.now();
+  jAudio = null; jBusy = false; jSpokeAt = Date.now(); jSaid = '';
 }
 // browsers only let a page speak after a click on it: the first click wakes the voice
 document.addEventListener('click', () => { if (voiceOn && !voiceReady && window.speechSynthesis) { voiceReady = true; speechSynthesis.cancel(); } }, { once: false });
@@ -610,8 +613,17 @@ function jarvisEvents(list) {
     awaitUntil = 0; idle();
     if (live && yes.test(cmd)) { $('chatlog').append(el('div', said, 'msg me')); pendingBet.go.click(); return; }
     if (live && no.test(cmd)) { $('chatlog').append(el('div', said, 'msg me')); pendingBet.no.click(); return; }
+    if (/^(stop|quiet|be quiet|shut up|hush|silence|enough|that'?s enough|never ?mind|nothing)\\b[ .!]*$/.test(cmd)) { jstop(); jHushUntil = 0; status('Stopped.'); setTimeout(idle, 2000); return; }
     ask(cmd);
   }
+  // calling Jarvis while it talks (or thinks): it goes quiet at once, drops the answer it was about to read, and
+  // listens - news is held back for a few seconds so it doesn't talk over you
+  function bargeIn() {
+    jstop(); askGen++; jSpokeAt = 0;
+    jHushUntil = awaitUntil = Date.now() + 8000;
+    status('Yes? Listening for your question...');
+  }
+  const busy = () => jSpeaking() || Date.now() - jSpokeAt < 800 || !!document.querySelector('#chatlog .msg.bot.muted');
   function listen(how) {
     if (rec) return;
     mode = how;
@@ -621,12 +633,17 @@ function jarvisEvents(list) {
     // the browser takes a second or so after you stop to call the words final: if they haven't changed for 0.7 s
     // and hold a real question (not just the name), Jarvis acts on them then, and skips the same words when they
     // arrive as final
-    let early = -1, earlyTimer = null;
+    // early: the result already acted on - the browser keeps sending its words (more guesses, then the final
+    // version) and they must neither ask again nor count as calling Jarvis over its own answer
+    let early = -1, earlyTimer = null, barged = -1;
     rec.onresult = (e) => {
       clearTimeout(earlyTimer);
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const t = e.results[i][0].transcript;
-        if (e.results[i].isFinal) { if (i !== early) handle(t, mode === 'wake'); early = -1; continue; }
+        if (i === early) { if (e.results[i].isFinal) early = -1; continue; }
+        // a new call while it talks or thinks; its own voice saying its name doesn't count
+        if (i !== barged && busy() && NAME.test(t.toLowerCase()) && !/jarvis|jervis|javis/.test(jSaid)) { barged = i; bargeIn(); }
+        if (e.results[i].isFinal) { handle(t, mode === 'wake'); continue; }
         const m = NAME.exec(t.toLowerCase()), words = (m ? m[1] : t).trim().split(/\s+/).filter(Boolean).length;
         const meant = m || mode === 'once' || Date.now() < awaitUntil;
         if (meant && words >= 2) earlyTimer = setTimeout(() => { early = i; handle(t, mode === 'wake'); if (mode === 'once' && rec) rec.stop(); }, 700);
