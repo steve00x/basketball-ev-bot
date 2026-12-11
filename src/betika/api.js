@@ -2,6 +2,7 @@
 // Verified against the live site on 2026-11-23.
 import { SPORTS } from '../sports.js';
 import { competitionFilter } from '../sports.js';
+import { betikaPaused, pauseBetika, resumeBetika } from './pause.js';
 
 export const BETIKA_API = 'https://api.betika.com/v1/uo';
 export const BETIKA_LIVE_API = 'https://live.betika.com/v1/uo';
@@ -187,6 +188,10 @@ export class BetikaAPI {
    * reply ("Unexpected end of JSON input"), a timeout, a dropped connection or a 5xx/429 from Betika.
    */
   async getJson(url, { tries = 3, waitMs = 1500 } = {}) {
+    // api.betika.com only: its security service blocks with a 403 (live.betika.com is separate)
+    const part = new URL(url).host === new URL(BETIKA_API).host ? 'api' : null;
+    const paused = part && betikaPaused(part);
+    if (paused) throw new Error(paused);
     let last;
     for (let i = 0; i < tries; i++) {
       if (i) await new Promise((r) => setTimeout(r, waitMs * i));
@@ -194,9 +199,14 @@ export class BetikaAPI {
         const res = await this.fetchImpl(url, { signal: AbortSignal.timeout(this.timeoutMs), headers: { accept: 'application/json' } });
         if (!res.ok) {
           last = new Error(`Betika API ${new URL(url).pathname}: HTTP ${res.status}`);
+          if (res.status === 403 && part) {
+            pauseBetika(part, 'HTTP 403');
+            last = new Error(`Betika API ${new URL(url).pathname}: HTTP 403 (blocked) - ${betikaPaused(part)}`);
+          }
           if (res.status < 500 && res.status !== 429) throw last; // a 4xx won't fix itself
           continue;
         }
+        if (part) resumeBetika(part);
         return typeof res.text === 'function' ? JSON.parse(await res.text()) : await res.json();
       } catch (e) {
         if (e === last) throw e;

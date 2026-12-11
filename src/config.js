@@ -207,6 +207,7 @@ export const DEFAULTS = Object.freeze({
   autoLock: true,               // also lock in a profit: a bet going well is hedged when that guarantees a profit either way
   autoLockMinProfit: 0.1,       // ...of at least 10% of the stake (and KES 5)
   autoLockMaxStakeX: 3,         // ...with a hedge stake of at most 3x the original
+  quickCheckSeconds: 180,      // how often My Bets is read for results of open bets (QUICK_CHECK_SECONDS)
   hedgeAlertSeconds: 30, // how often open bets on live games are checked for a hedge worth a tap (0 = off)
   // Sportradar NBA API (your key): a second live score checked before an NBA hedge. Only called then, cached, capped per month.
   sportradarKey: '',
@@ -352,6 +353,7 @@ export function settingsFromEnv(dotenv = '.env', overrides = {}) {
     fastScanMinutes: num('FAST_SCAN_MINUTES', d.fastScanMinutes),
     fastPollSeconds: num('FAST_POLL_SECONDS', d.fastPollSeconds),
     hedgeAlertSeconds: num('HEDGE_ALERT_SECONDS', d.hedgeAlertSeconds),
+    quickCheckSeconds: num('QUICK_CHECK_SECONDS', d.quickCheckSeconds),
     autoHedge: bool('AUTO_HEDGE', d.autoHedge),
     autoHedgeTyped: bool('AUTO_HEDGE_TYPED', d.autoHedgeTyped),
     autoHedgeMinLoseChance: num('AUTO_HEDGE_MIN_LOSE_CHANCE', d.autoHedgeMinLoseChance),
@@ -395,7 +397,7 @@ export function withoutSoccer(s) {
 
 export function validateSettings(s) {
   const fail = (m) => { throw new SettingsError(m); };
-  const finite = ['guardMinBets', 'guardMinClv', 'guardWindow', 'guardMinBetsInPlay', 'openersPollSeconds', 'openersWindowMinutes', 'soccerModelMinEv', 'soccerModelMaxEv', 'periodHoursBefore', 'periodRefreshMinutes', 'periodGamesPerScan', 'periodDailyCredits', 'liveModelMinEv', 'liveModelMaxMinute', 'liveModelQuietMinutes', 'liveModelMaxAnchorHours', 'steamMinMove', 'steamWindowMinutes', 'steamWatchMinutes', 'steamPollSeconds', 'steamMaxEvents', 'steamDailyCredits', 'liveMaxEv', 'liveScoreSettleSeconds', 'settleIntervalMinutes', 'livePollSeconds', 'liveIdleCheckSeconds', 'liveMinEv', 'liveMaxOddsAgeSeconds', 'liveMaxHoursSinceStart', 'oddsPapiWhenFewerThan', 'oddsPapiMinIntervalMinutes', 'oddsPapiRequestsPerScan', 'teamTotalsMinEv', 'teamTotalsMaxDistance', 'altTotalsMinEv', 'altTotalsMaxDistance', 'fastScanMinutes', 'fastPollSeconds', 'hedgeAlertSeconds', 'autoHedgeMinLoseChance', 'autoHedgeMinSave', 'autoHedgeMaxStakeX', 'autoLockMinProfit', 'autoLockMaxStakeX', 'dailyLossLimit', 'sportradarMonthlyCalls', 'arbStake', 'arbMinMargin', 'arbMaxMargin', 'minEv', 'minDecimalOdds', 'maxDecimalOdds', 'maxHoursToStart', 'maxLineAgeSeconds', 'bankroll',
+  const finite = ['guardMinBets', 'guardMinClv', 'guardWindow', 'guardMinBetsInPlay', 'openersPollSeconds', 'openersWindowMinutes', 'soccerModelMinEv', 'soccerModelMaxEv', 'periodHoursBefore', 'periodRefreshMinutes', 'periodGamesPerScan', 'periodDailyCredits', 'liveModelMinEv', 'liveModelMaxMinute', 'liveModelQuietMinutes', 'liveModelMaxAnchorHours', 'steamMinMove', 'steamWindowMinutes', 'steamWatchMinutes', 'steamPollSeconds', 'steamMaxEvents', 'steamDailyCredits', 'liveMaxEv', 'liveScoreSettleSeconds', 'settleIntervalMinutes', 'livePollSeconds', 'liveIdleCheckSeconds', 'liveMinEv', 'liveMaxOddsAgeSeconds', 'liveMaxHoursSinceStart', 'oddsPapiWhenFewerThan', 'oddsPapiMinIntervalMinutes', 'oddsPapiRequestsPerScan', 'teamTotalsMinEv', 'teamTotalsMaxDistance', 'altTotalsMinEv', 'altTotalsMaxDistance', 'fastScanMinutes', 'fastPollSeconds', 'hedgeAlertSeconds', 'quickCheckSeconds', 'autoHedgeMinLoseChance', 'autoHedgeMinSave', 'autoHedgeMaxStakeX', 'autoLockMinProfit', 'autoLockMaxStakeX', 'dailyLossLimit', 'sportradarMonthlyCalls', 'arbStake', 'arbMinMargin', 'arbMaxMargin', 'minEv', 'minDecimalOdds', 'maxDecimalOdds', 'maxHoursToStart', 'maxLineAgeSeconds', 'bankroll',
     'kellyFraction', 'maxStakePct', 'pollSeconds', 'betikaMinStake', 'betikaMaxStake', 'betikaFixedStake',
     'betikaDailyStakeLimit', 'betikaMaxBetsPerDay'];
   for (const k of finite) if (!Number.isFinite(s[k])) fail(`setting ${k} is not a number: ${s[k]}`);

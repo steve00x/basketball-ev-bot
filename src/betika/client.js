@@ -1,5 +1,6 @@
 // Puppeteer driver for Betika: login and bet placement on the match page.
 // Odds are read from Betika's JSON API instead (see api.js).
+import { betikaPaused, pauseBetika, resumeBetika } from './pause.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -198,6 +199,8 @@ export class BetikaClient {
    * Fails fast with a clear error after one retry instead of hanging.
    */
   async goto(url, readySelector = this.sel.appReady, { timeoutMs = this.pageTimeoutMs ?? 30000, attempts = 2 } = {}) {
+    const paused = betikaPaused('site');
+    if (paused) throw new Error(paused);
     let lastErr;
     for (let i = 1; i <= attempts; i++) {
       try {
@@ -209,6 +212,7 @@ export class BetikaClient {
         });
         await this.page.waitForSelector(readySelector, { timeout: timeoutMs });
         await sleep(1500); // let the header settle into logged-in / logged-out state
+        resumeBetika('site');
         return;
       } catch (e) {
         lastErr = e;
@@ -222,7 +226,8 @@ export class BetikaClient {
       await this.page.screenshot({ path: 'betika-page-problem.png' });
       this.log.warn?.(`betika: the page showed "${seen.title}" at ${seen.url}: "${seen.text}" - screenshot saved as betika-page-problem.png`);
     } catch { /* page gone */ }
-    throw new Error(`Betika page did not load: ${url} (${lastErr.message.split('\n')[0]})`);
+    pauseBetika('site', 'did not load');
+    throw new Error(`Betika page did not load: ${url} (${lastErr.message.split('\n')[0]}) - ${betikaPaused('site')}`);
   }
 
   async isLoggedIn() {

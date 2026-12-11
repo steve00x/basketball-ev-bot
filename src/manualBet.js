@@ -635,7 +635,7 @@ export class ManualBets {
     };
     const recs = (await Promise.all(sports.map(async (sp) => {
       const hit = this.liveCache.get(sp);
-      if (hit?.recs && +now - hit.at < 15_000) return hit.recs;
+      if (hit?.recs && +now - hit.at < 30_000) return hit.recs;
       if (hit?.recs) { fetchSport(sp); return hit.recs; }
       return fetchSport(sp);
     }))).flat();

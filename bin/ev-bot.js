@@ -147,8 +147,14 @@ async function scan() {
     feed = new BetikaAPI();
     client = makeClient();
     accounts[0].client = client;
-    if (s.betikaLive) await client.ensureLoggedIn();
-    if (s.betikaLive) await refreshBalance(client, store, log);
+    // Betika not loading (blocked or down) must not stop the bot: OdiBets / SportPesa carry on, and Betika is
+    // tried again every 30 minutes (src/betika/pause.js) - it logs in again when it next bets
+    if (s.betikaLive) {
+      try { await client.ensureLoggedIn(); await refreshBalance(client, store, log); } catch (e) {
+        if (!s.odibets && !s.sportpesa) throw e;
+        log.warn(`could not open Betika at start-up (${e.message.split('\n')[0]}) - carrying on with ${[s.odibets && 'OdiBets', s.sportpesa && 'SportPesa'].filter(Boolean).join(' and ')}; Betika is tried again every 30 min`);
+      }
+    }
     executor = new BetikaExecutor(s, client, store, { log, notify: (t) => notifier.sendText(t) });
     log.info(`betika: ${s.betikaLive ? 'LIVE - real bets will be placed' : 'DRY RUN - bet slips are filled, never submitted'}`
       + ` | winnings tax ${(s.winningsTax.betika * 100).toFixed(0)}%`);
@@ -340,7 +346,7 @@ async function scan() {
           }
         }
       } catch (e) { log.warn(`quick check: ${e.message}`); } finally { confirming = false; }
-    }, 60_000).unref();
+    }, Math.max(60, s.quickCheckSeconds ?? 180) * 1000).unref();
     // strategy guard: re-judged at start-up and after each hourly settle
     const judge = () => {
       if (!s.strategyGuard) return;
