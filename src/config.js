@@ -201,7 +201,7 @@ export const DEFAULTS = Object.freeze({
   // without asking, when that saves a real part of the stake. Shown in Hedges on the dashboard and sent to Telegram.
   autoHedge: true,
   autoHedgeTyped: true,         // your typed bets too, not only the bot's own
-  autoHedgeMinLoseChance: 0.75, // Betika's live prices give the bet at most a 25% chance
+  autoHedgeMinLoseChance: 0.55, // Betika's live prices give the bet at most a 45% chance (and worse than when placed)
   autoHedgeMinSave: 0.15,       // the hedge must save at least 15% of the stake (vs losing all of it)
   autoHedgeMaxStakeX: 2,        // and its stake be at most 2x the original stake
   autoLock: true,               // also lock in a profit: a bet going well is hedged when that guarantees a profit either way

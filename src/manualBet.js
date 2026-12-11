@@ -269,8 +269,9 @@ export class ManualBets {
    * s: main account settings; store: its bet log; client: its Betika browser (null = bot not scanning);
    * feed: BetikaAPI for looking matches and their markets up.
    */
-  constructor({ s, store, client, feed, notify = async () => {}, log = console, clock = () => new Date(), sports = ['soccer', 'basketball', 'tennis'], state = botState, radar = null }) {
-    Object.assign(this, { s, store, client, feed, notify, log, clock, sports, state, radar });
+  constructor({ s, store, client, feed, notify = async () => {}, log = console, clock = () => new Date(), sports = ['soccer', 'basketball', 'tennis'], state = botState, radar = null, alerts = true }) {
+    // alerts: false = auto-hedge and lock-in only, no tap-to-hedge alerts (the other Betika accounts)
+    Object.assign(this, { s, store, client, feed, notify, log, clock, sports, state, radar, alerts });
     // "stop" survives a restart: it is kept in the main bet log
     if (client && store.data.stopped && !state.stopped) state.stopped = store.data.stopped;
     this.pending = new Map(); // token -> preview
@@ -487,12 +488,13 @@ export class ManualBets {
     if (!this.client || this.busy) return null;
     const now = this.clock();
     const all = openBets(this.store.data.bets, now);
-    const open = all.filter((b) => ['basketball', 'tennis'].includes(sportOf(b)));
+    const open = this.alerts ? all.filter((b) => ['basketball', 'tennis'].includes(sportOf(b))) : [];
     // auto-hedge looks at the bets Betika confirmed, any sport: the bot's own, and your typed ones too unless AUTO_HEDGE_TYPED=false; paused by "stop"
     const mine = this.s.autoHedge && !this.state.stopped ? all.filter((b) => (!b.manual || this.s.autoHedgeTyped !== false) && b.status === 'placed' && SPORTS[sportOf(b)]) : [];
     if (!open.length && !mine.length) return null;
     const plans = await this.hedgePlans([...new Set([...open, ...mine])]);
     if (mine.length) await this.autoHedge(plans.filter((p) => p.hedge && !p.group && mine.includes(p.bet)));
+    if (!this.alerts) return null;
     const staked = (p) => (p.bets ?? [p.bet]).reduce((t, b) => t + b.stake, 0);
     // worth a tap: a lock of at least KES 5 and 5% of the stake, or a basketball total running against you
     const worth = plans.filter((p) => p.hedge && p.rec?.live && (p.bets ?? [p.bet]).every((b) => open.includes(b) && !b.hedgedBy) && (p.kind === 'lock' ? p.size.locked >= Math.max(5, 0.05 * staked(p)) : p.against));
@@ -548,6 +550,10 @@ export class ManualBets {
         && p.size.stake <= (s.autoLockMaxStakeX ?? 3) * b.stake;
       if (!lock) {
         if (lose == null || lose < s.autoHedgeMinLoseChance) continue;
+        // and it must be going worse than when it was placed (its odds then, plus 10 points): an underdog bet
+        // starts out more likely to lose than not, and hedging it at once would only undo a fresh bet
+        const odds = b.odds ?? b.expectedOdds;
+        if (odds > 1 && lose < Math.min(0.95, 1 - 1 / odds + 0.1)) continue;
         if (p.size.locked + b.stake < s.autoHedgeMinSave * b.stake) continue; // saves too little: the bet is all but lost
         if (p.size.stake > s.autoHedgeMaxStakeX * b.stake) continue;
       }

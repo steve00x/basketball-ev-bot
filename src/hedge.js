@@ -4,6 +4,7 @@
 // before anything is placed: nothing here bets on its own.
 import { afterTax } from './oddsMath.js';
 import { finalOutcome } from './settle.js';
+import { ruleHolds } from './goalModel.js';
 import { SPORTS, sportGroup } from './sports.js';
 import { teamSimilarity } from './teamMatch.js';
 
@@ -240,12 +241,40 @@ export function runningBets(bets, now = new Date()) {
  * How a bet stands right now from the live score, in plain words: { text, tone: 'good'|'bad'|'even' }, or null
  * when the score alone can't tell (a half/quarter/set market, a player market...). Full-game totals and results only.
  */
+/**
+ * How a goals-model bet (its saved rule, e.g. both teams to score, a team total, a result-and-total combo)
+ * stands at a live score: settled already, winning now, or how many goals it still needs. Goals only go up.
+ */
+export function ruleStanding(rule, h, a, swapped = false) {
+  const holds = (x, y) => (swapped ? ruleHolds(rule, y, x) : ruleHolds(rule, x, y));
+  const MAX = 12;
+  let always = true, never = true;
+  for (let i = 0; i <= MAX; i++) for (let j = 0; j <= MAX; j++) {
+    if (holds(h + i, a + j)) never = false; else always = false;
+  }
+  if (always) return { text: 'won already', tone: 'good' };
+  if (never) return { text: 'lost', tone: 'bad' };
+  if (holds(h, a)) return { text: 'winning now', tone: 'good' };
+  for (let n = 1; n <= MAX; n++) { // the fewest more goals that would make it win, and whose
+    const ways = [];
+    for (let i = 0; i <= n; i++) if (holds(h + i, a + n - i)) ways.push(i);
+    if (!ways.length) continue;
+    const who = ways.every((i) => i === n) ? ' home' : ways.every((i) => i === 0) ? ' away' : '';
+    return { text: `needs ${n}${who} goal${n === 1 ? '' : 's'} more`, tone: 'even' };
+  }
+  return { text: 'losing now', tone: 'bad' };
+}
+
 export function standing(b, rec) {
   const sc = /^(\d+):(\d+)$/.exec(String(rec?.score ?? ''));
   const pick = rec && pickOfBet(b, rec);
   if (!sc || !pick) return null;
   const h = Number(sc[1]), a = Number(sc[2]);
   const M = U(pick.market), L = U(pick.label);
+  if (b.grade?.market === 'soccer_props' && b.grade.rule && !/HALF/.test(M)) {
+    const g = b.grade;
+    return ruleStanding(g.rule, h, a, teamSimilarity(g.homeTeam, rec.away) > teamSimilarity(g.homeTeam, rec.home));
+  }
   if (/HALF|QUARTER|PERIOD|SET|INNING|MAP|CORNER|CARD|BOOKING|PLAYER/.test(M)) return null;
   const unit = rec.sport === 'soccer' ? 'goal' : rec.sport === 'basketball' ? 'pt' : 'game';
   const n = (x) => `${x} ${unit}${x === 1 ? '' : 's'}`;
@@ -269,6 +298,7 @@ export function standing(b, rec) {
     }
     return sides.includes(now) ? { text: 'winning now', tone: 'good' } : { text: 'losing now', tone: 'bad' };
   }
+  if (/^BOTH TEAMS TO SCORE/.test(M) && ['YES', 'NO'].includes(L)) return ruleStanding({ btts: L === 'YES' }, h, a); // typed on Betika: Betika's sides
   return null;
 }
 

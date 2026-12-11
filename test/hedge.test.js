@@ -383,3 +383,33 @@ test('auto-hedge on typed bets (AUTO_HEDGE_TYPED, on by default): a typed bet go
   await t.mb.watchHedges();
   assert.equal(t.placed.length, 2);
 });
+
+test('another Betika account (alerts off): its own bets are auto-hedged, but no tap-to-hedge alert is raised', async () => {
+  const own = bet();
+  const typed = bet({ manual: true, key: 'typed', odds: 3.5, betika: { sport: 'basketball', parentMatchId: '555', market: 'WINNER (INCL. OVERTIME)', label: '2' } });
+  const t = setup({ bets: [own, typed] });
+  t.mb.s = { ...t.mb.s, autoHedgeTyped: false };
+  t.mb.alerts = false;
+  const offers = [];
+  t.mb.onAlert = async (a) => offers.push(a);
+  assert.equal(await t.mb.watchHedges(), null);
+  assert.deepEqual(t.placed.map((b) => `${b.market} ${b.label} ${b.stake}`), ['1ST QUARTER - TOTAL OVER 55.5 61']);
+  assert.equal(own.hedgedBy, t.store.data.bets.find((b) => b.autoHedge).key);
+  assert.equal(offers.length, 0);
+  assert.equal(t.mb.alert ?? null, null);
+});
+
+test('auto-hedge early (55%): a bet going worse than when placed is hedged once it is 55% to lose; a fresh underdog bet is not undone', async () => {
+  const run = async (odds, under, over) => {
+    const t = setup({ bets: [bet({ odds })] });
+    t.mb.feed.matchMarkets = async () => [btn('1ST QUARTER - TOTAL', 'OVER 55.5', over), btn('1ST QUARTER - TOTAL', 'UNDER 55.5', under)];
+    t.mb.feed.liveMatches = async () => [memphisLive];
+    await t.mb.watchHedges();
+    return t.placed.length;
+  };
+  assert.equal(await run(1.4, 2.2, 1.65), 1);  // placed at 1.40 (about 29% to lose), now about 57% to lose: hedged
+  assert.equal(await run(1.4, 2.0, 1.75), 0);  // about 53% to lose: not yet
+  assert.equal(await run(1.4, 1.5, 2.5), 0);   // now about 38% to lose: still in it
+  assert.equal(await run(2.2, 2.0, 1.75), 0);  // placed at 2.20 (about 55% to lose): 53% now is no worse - left alone
+  assert.equal(await run(2.2, 3.0, 1.35), 1);  // ...but at about 69% to lose it is hedged
+});

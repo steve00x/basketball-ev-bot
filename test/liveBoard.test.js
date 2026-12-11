@@ -62,3 +62,23 @@ test('live score extras never replace the 1st half / quarter markets (attach mus
   assert.equal(attachBetikaOdds([ev], [rec], new Date(), { live: true }).matched, 1);
   assert.deepEqual(rec.periodScores, [{ n: '1', score: '20:18' }]);
 });
+
+test('live bets: soccer goals-model bets (both teams to score, team totals, combos) show how they stand', () => {
+  const prop = (market, label, rule, homeTeam = 'Arsenal', awayTeam = 'Real Madrid') => bet(market, label,
+    { grade: { sport: 'soccer_epl', market: 'soccer_props', rule, commenceTime: '2026-12-09T19:00:00Z', homeTeam, awayTeam } });
+  const s = (b, sc = '1:0') => standing(b, { ...game, score: sc })?.text ?? null;
+  const gg = prop('BOTH TEAMS TO SCORE (GG/NG)', 'YES', { btts: true });
+  assert.equal(s(gg), 'needs 1 away goal more');
+  assert.equal(s(gg, '1:1'), 'won already');
+  assert.equal(s(prop('BOTH TEAMS TO SCORE (GG/NG)', 'NO', { btts: false }), '0:0'), 'winning now');
+  assert.equal(s(prop('BOTH TEAMS TO SCORE (GG/NG)', 'NO', { btts: false }), '2:1'), 'lost');
+  assert.equal(s(prop('REAL MADRID TOTAL', 'OVER 1.5', { team: { side: 'A', line: 1.5, over: true } })), 'needs 2 away goals more');
+  assert.equal(s(prop('1X2 & TOTAL', 'X & OVER 2.5', { res: ['D'], total: { line: 2.5, over: true } })), 'needs 3 goals more');
+  assert.equal(s(prop('MULTIGOALS', '2-3', { range: [2, 3] }), '4:0'), 'lost');
+  // the sharp book lists the teams the other way round: the rule's home side is Betika's away side
+  const swapped = prop('REAL MADRID CLEAN SHEET', 'YES', { zero: 'A' }, 'Real Madrid', 'Arsenal');
+  assert.equal(s(swapped, '0:0'), 'winning now');
+  assert.equal(s(swapped, '1:0'), 'lost');
+  // typed on Betika, no saved rule: both teams to score still shows
+  assert.equal(s(bet('BOTH TEAMS TO SCORE (GG/NG)', 'YES')), 'needs 1 away goal more');
+});

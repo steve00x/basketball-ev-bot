@@ -253,16 +253,22 @@ async function scan() {
     }
     // hedge alerts: open basketball/tennis bets on live games, checked every HEDGE_ALERT_SECONDS; placed only when you tap
     bets.onAlert = (a) => telegram?.offer(a);
+    const extraHedgers = accounts.slice(1).filter((a) => a.client?.placeBet && a.s.autoHedge)
+      .map((a) => new ManualBets({ s: a.s, store: a.store, client: a.client, feed: feed ?? new BetikaAPI(), log: a.log, notify: (t) => notifier.sendText(`[${a.name}] ${t}`), radar, alerts: false }));
     if (client && s.hedgeAlertSeconds > 0) {
       let watching = false;
       setInterval(async () => {
         if (watching || stopping) return;
         watching = true;
         try { await bets.watchHedges(); } catch (e) { log.warn(`hedge alerts: ${e.message}`); }
+        // the other Betika accounts (dad): their own bets auto-hedged and locked in with their own login
+        for (const h of extraHedgers) {
+          try { await h.watchHedges(); } catch (e) { h.log.warn(`auto-hedge: ${e.message}`); }
+        }
         // Jarvis's live commentary on your running bets (dashboard only)
         try { await bets.commentary(); } catch (e) { log.warn(`commentary: ${e.message}`); } finally { watching = false; }
       }, s.hedgeAlertSeconds * 1000).unref();
-      log.info(`hedge alerts: on - open live bets checked every ${s.hedgeAlertSeconds}s`);
+      log.info(`hedge alerts: on - open live bets checked every ${s.hedgeAlertSeconds}s${extraHedgers.length ? ` | auto-hedge also on ${accounts.slice(1).filter((a) => a.client?.placeBet && a.s.autoHedge).map((a) => a.name).join(', ')}` : ''}`);
     }
     Object.assign(botState.mode, { betikaLive: s.betikaLive, liveBetting: s.liveBetting, liveBetsLive: s.liveBetsLive,
       scanning: true, minEv: s.minEv, tax: s.winningsTax.betika, sports: s.sports });
