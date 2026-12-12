@@ -163,6 +163,14 @@ export const DEFAULTS = Object.freeze({
   odibetsSessionDir: '.odibets-session',
   odibetsKeepAliveMinutes: 15,  // open OdiBets' page this often so the login stays in use (0 = off)
   odibetsStorePath: 'ev-bot-store-odibets.json',
+  betgr8: false,               // also bet on Betgr8: football and basketball (log in once with: node bin/ev-bot.js login betgr8)
+  betgr8Live: false,           // real Betgr8 bets (dry runs otherwise)
+  betgr8KeepAliveMinutes: 15,  // check the Betgr8 login and balance this often (0 = only hourly)
+  betgr8FixedStake: 0,
+  betgr8MaxBetsPerDay: 10,
+  betgr8DailyStakeLimit: 2000,
+  betgr8SessionDir: '.betgr8-session',
+  betgr8StorePath: 'ev-bot-store-betgr8.json',
   sportpesa: false,            // also bet on SportPesa (needs: node bin/ev-bot.js record sportpesa, logged in once)
   sportpesaLive: false,        // real SportPesa bets (dry runs otherwise)
   sportpesaFixedStake: 0,      // 0 = same as BETIKA_FIXED_STAKE
@@ -322,6 +330,14 @@ export function settingsFromEnv(dotenv = '.env', overrides = {}) {
     odibetsSessionDir: str('ODIBETS_SESSION_DIR', d.odibetsSessionDir),
     odibetsKeepAliveMinutes: num('ODIBETS_KEEPALIVE_MINUTES', d.odibetsKeepAliveMinutes),
     odibetsStorePath: str('ODIBETS_STORE_PATH', d.odibetsStorePath),
+    betgr8: bool('BETGR8', d.betgr8),
+    betgr8Live: bool('BETGR8_LIVE', d.betgr8Live),
+    betgr8KeepAliveMinutes: num('BETGR8_KEEPALIVE_MINUTES', d.betgr8KeepAliveMinutes),
+    betgr8FixedStake: num('BETGR8_FIXED_STAKE', d.betgr8FixedStake),
+    betgr8MaxBetsPerDay: num('BETGR8_MAX_BETS_PER_DAY', d.betgr8MaxBetsPerDay),
+    betgr8DailyStakeLimit: num('BETGR8_DAILY_STAKE_LIMIT', d.betgr8DailyStakeLimit),
+    betgr8SessionDir: str('BETGR8_SESSION_DIR', d.betgr8SessionDir),
+    betgr8StorePath: str('BETGR8_STORE_PATH', d.betgr8StorePath),
     sportpesa: bool('SPORTPESA', d.sportpesa),
     sportpesaLive: bool('SPORTPESA_LIVE', d.sportpesaLive),
     sportpesaFixedStake: num('SPORTPESA_FIXED_STAKE', d.sportpesaFixedStake),

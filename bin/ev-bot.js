@@ -23,6 +23,7 @@ import { PeriodPrices } from '../src/periods.js';
 import { BetikaWatch } from '../src/openers.js';
 import { SportPesaClient, SportPesaSite, attachSportPesa, sportpesaPickFor } from '../src/books/sportpesa.js';
 import { OdiBetsClient, OdiBetsSite, attachOdiBets, odibetsPickFor } from '../src/books/odibets.js';
+import { Betgr8Client, Betgr8Site, attachBetgr8, betgr8PickFor } from '../src/books/betgr8.js';
 import { attachBetikaOdds } from '../src/betika/odds.js';
 import { settlePending } from '../src/settle.js';
 import { applyHistory, historyShape, matchHistory, statusWords } from '../src/betika/history.js';
@@ -49,6 +50,7 @@ Commands:
               --fresh: forget the saved session first (after changing the phone or password)
               --remote: on a server with no screen, log in from your PC's Chrome through an SSH tunnel (docs/DIGITALOCEAN.md)
   login odibets  log in to OdiBets once in a visible window (session saved for the bot)
+  login betgr8   log in to Betgr8 once in a visible window (session saved for the bot)
   balance     print the Betika account balance
   review      bad luck or bad prices? wins vs what the fair odds predicted
   mismatches  bets where Betika's result and the final score disagree, with their details
@@ -151,8 +153,8 @@ async function scan() {
     // tried again every 30 minutes (src/betika/pause.js) - it logs in again when it next bets
     if (s.betikaLive) {
       try { await client.ensureLoggedIn(); await refreshBalance(client, store, log); } catch (e) {
-        if (!s.odibets && !s.sportpesa) throw e;
-        log.warn(`could not open Betika at start-up (${e.message.split('\n')[0]}) - carrying on with ${[s.odibets && 'OdiBets', s.sportpesa && 'SportPesa'].filter(Boolean).join(' and ')}; Betika is tried again every 30 min`);
+        if (!s.odibets && !s.sportpesa && !s.betgr8) throw e;
+        log.warn(`could not open Betika at start-up (${e.message.split('\n')[0]}) - carrying on with ${[s.odibets && 'OdiBets', s.sportpesa && 'SportPesa', s.betgr8 && 'Betgr8'].filter(Boolean).join(' and ')}; Betika is tried again every 30 min`);
       }
     }
     executor = new BetikaExecutor(s, client, store, { log, notify: (t) => notifier.sendText(t) });
@@ -254,6 +256,50 @@ async function scan() {
     }
     tag.info(`${odS.betikaLive ? 'LIVE - real bets will be placed' : 'DRY RUN - prices checked, bets never sent'} | stake ${odS.betikaFixedStake || 'Kelly'}`
       + ` | max ${odS.betikaMaxBetsPerDay} bets / KES ${odS.betikaDailyStakeLimit} a day`);
+  }
+  // Betgr8 (BETGR8=true): football and basketball prices from its own site, its own bet log and dashboard view;
+  // real bets with BETGR8_LIVE=true (log in once with: node bin/ev-bot.js login betgr8)
+  if (s.betgr8) {
+    const tag = { info: (m) => log.info(`[betgr8] ${m}`), warn: (m) => log.warn(`[betgr8] ${m}`), error: (m) => log.error(`[betgr8] ${m}`) };
+    const bgS = { ...s, account: 'betgr8', betikaLive: s.betgr8Live, liveBetsLive: false,
+      betikaFixedStake: s.betgr8FixedStake || s.betikaFixedStake, betikaMinStake: Math.max(10, s.betikaMinStake ?? 10),
+      betikaMaxBetsPerDay: s.betgr8MaxBetsPerDay, betikaDailyStakeLimit: s.betgr8DailyStakeLimit, storePath: s.betgr8StorePath };
+    let rel;
+    try { rel = acquireLock(bgS.storePath); } catch (e) { log.error(`[betgr8] ${e.message}`); return 1; }
+    process.on('exit', rel);
+    const bgStore = new Store(bgS.storePath, { log: tag });
+    const site = new Betgr8Site({ sessionDir: s.betgr8SessionDir, chromePath: s.chromePath, headless: s.betikaHeadless, log: tag,
+      timeoutMs: Math.max(60, s.betikaPageTimeoutSeconds ?? 30) * 1000 });
+    const bgEx = new BetikaExecutor(bgS, new Betgr8Client(site, { log: tag }), bgStore,
+      { log: tag, notify: (t) => notifier.sendText(`[betgr8] ${t}`), book: 'betgr8', title: 'Betgr8', pickFor: betgr8PickFor });
+    bgEx.pausedStrategy = (opp) => (s.strategyGuard ? botState.pausedStrategies?.[strategyOf(opp)] ?? null : null);
+    executors.betgr8 = bgEx;
+    feeds.push({ name: 'betgr8', attach: (evs, now) => attachBetgr8(evs, site, now, tag) });
+    s.ownFeedBooks = [...new Set([...(s.ownFeedBooks ?? []), 'betgr8'])];
+    // its balance (dashboard, unaffordable bets skipped) and its login: one message when it logs out, one when it's back
+    let bgOut = false;
+    const bgTell = (t) => { try { Promise.resolve(notifier.sendText(`[betgr8] ${t}`)).catch(() => {}); } catch { /* ignore */ } };
+    const readBgBalance = async () => {
+      const b = await site.balance().catch((e) => ({ amount: null, reason: e.message }));
+      if (b.amount == null) {
+        if (b.reason === 'not logged in' && bgS.betikaLive && !bgOut) {
+          bgOut = true;
+          bgTell('logged out - no Betgr8 bets until you log in again (stop the bot, run: node bin/ev-bot.js login betgr8, start it again)');
+        }
+        return tag.warn(`betgr8 balance: ${b.reason}${b.reason === 'not logged in' ? ' - run: node bin/ev-bot.js login betgr8 (with the bot stopped)' : ''}`);
+      }
+      if (bgOut) { bgOut = false; bgTell(`logged in again - balance KES ${b.amount}`); }
+      bgStore.data.balance = { amount: b.amount, at: new Date().toISOString() };
+      bgStore.save();
+      tag.info(`betgr8 balance: KES ${b.amount}`);
+    };
+    accounts.push({ name: 'betgr8', s: bgS, store: bgStore, log: tag, executor: bgEx, close: () => site.close(), readBalance: readBgBalance });
+    await readBgBalance();
+    if (s.betgr8KeepAliveMinutes > 0) {
+      setInterval(() => { readBgBalance().catch(() => {}); }, Math.max(5, s.betgr8KeepAliveMinutes) * 60_000).unref();
+    }
+    tag.info(`${bgS.betikaLive ? 'LIVE - real bets will be placed' : 'DRY RUN - prices checked, bets never sent'} | stake ${bgS.betikaFixedStake || 'Kelly'}`
+      + ` | max ${bgS.betikaMaxBetsPerDay} bets / KES ${bgS.betikaDailyStakeLimit} a day`);
   }
   log.info(`scanning ${s.sports.join(',')} | sharp=${s.sharpBooks.join(',')} | min EV ${(s.minEv * 100).toFixed(1)}% | devig=${s.devigMethod}`
     + ` | alt totals ${s.altTotals ? `on (min ${(s.altTotalsMinEv * 100).toFixed(1)}%)` : 'off'}`
@@ -798,6 +844,18 @@ const commands = {
         return b.amount != null ? 0 : 1;
       } finally { await site.close(); }
     }
+    if ((positionals[1] ?? '').toLowerCase() === 'betgr8') {
+      const site = new Betgr8Site({ sessionDir: s.betgr8SessionDir, chromePath: s.chromePath, headless: false, log });
+      await site.start();
+      log.info('log in to Betgr8 in the window, then close it (the login is saved for the bot)');
+      await new Promise((r) => site.browser.on('disconnected', r));
+      const check = new Betgr8Site({ sessionDir: s.betgr8SessionDir, chromePath: s.chromePath, headless: true, log });
+      try {
+        const b = await check.balance();
+        log[b.amount != null ? 'info' : 'warn'](b.amount != null ? `logged in to Betgr8, balance: KES ${b.amount}` : `Betgr8: ${b.reason}`);
+        return b.amount != null ? 0 : 1;
+      } finally { await check.close(); }
+    }
     if ((positionals[1] ?? '').toLowerCase() === 'odibets') {
       if (opt.fresh) fs.rmSync(s.odibetsSessionDir, { recursive: true, force: true });
       const site = new OdiBetsSite({ sessionDir: s.odibetsSessionDir, chromePath: s.chromePath, headless: false, log });
@@ -825,7 +883,15 @@ const commands = {
   },
 
   // Read the balance the way the bot does and show where on Betika's page it was found
-  balance: () => (positionals[1] ?? '').toLowerCase() === 'odibets' ? (async () => {
+  balance: () => (positionals[1] ?? '').toLowerCase() === 'betgr8' ? (async () => {
+    // node bin/ev-bot.js balance betgr8
+    const site = new Betgr8Site({ sessionDir: s.betgr8SessionDir, chromePath: s.chromePath, headless: s.betikaHeadless, log });
+    try {
+      const b = await site.balance();
+      console.log(b.amount != null ? `betgr8 balance: KES ${b.amount}` : `betgr8 balance: not found (${b.reason})`);
+      return b.amount != null ? 0 : 1;
+    } finally { await site.close(); }
+  })() : (positionals[1] ?? '').toLowerCase() === 'odibets' ? (async () => {
     // node bin/ev-bot.js balance odibets
     const site = new OdiBetsSite({ sessionDir: s.odibetsSessionDir, chromePath: s.chromePath, headless: s.betikaHeadless, log });
     try {

@@ -426,7 +426,7 @@ export function forBrain(question, out) {
   if (EXAMPLES.some((e) => e.toLowerCase().replace(/[?.!]+$/, '') === q)) return false;
   // fixtures and scores ("who's playing tonight", "Arsenal score"), not your own bets: the brain has Betika's games
   if (aboutGames(q) && !/\b(my|bets?)\b/.test(q)) return true;
-  const aboutBot = /\b(my|me|i|i'm|i've|we|our|us|bot|bets?|betting|betika|odibets|sportpesa|stakes?|staked|ev|odds|profit|profits|loss|losses|losing|lost|balance|account|scans?|scanning|hedg\w*|arbs?|arbitrage|ticket|clv|settings?|strateg\w*|dad|dad's|today|yesterday|tonight|week|month|open|pending|limits?|bankroll|tax|opps?|opportunit\w*|placed|settled|steam|openers?|guard|edge)\b/.test(q);
+  const aboutBot = /\b(my|me|i|i'm|i've|we|our|us|bot|bets?|betting|betika|odibets|sportpesa|betgr8|stakes?|staked|ev|odds|profit|profits|loss|losses|losing|lost|balance|account|scans?|scanning|hedg\w*|arbs?|arbitrage|ticket|clv|settings?|strateg\w*|dad|dad's|today|yesterday|tonight|week|month|open|pending|limits?|bankroll|tax|opps?|opportunit\w*|placed|settled|steam|openers?|guard|edge)\b/.test(q);
   return !aboutBot || q.split(/\s+/).length > 4;
 }
 

@@ -6,7 +6,7 @@
 import { groupLines } from './scanner.js';
 import { afterTax } from './oddsMath.js';
 
-export const ARB_BOOKS = { betika: 'Betika', odibets: 'OdiBets', sportpesa: 'SportPesa' };
+export const ARB_BOOKS = { betika: 'Betika', odibets: 'OdiBets', sportpesa: 'SportPesa', betgr8: 'Betgr8' };
 
 /** Latest arbs from the last full scan, for the dashboard. */
 export const arbBoard = { at: null, list: [] };

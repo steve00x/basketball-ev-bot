@@ -12,9 +12,10 @@ import puppeteer from 'puppeteer';
 export const BOOKS = {
   sportpesa: { title: 'SportPesa', home: 'https://www.ke.sportpesa.com/', domain: 'sportpesa.com' },
   odibets: { title: 'OdiBets', home: 'https://odibets.com/', domain: 'odibets.com' },
+  betgr8: { title: 'Betgr8', home: 'https://betgr8.com/ke/', domain: 'betgr8.com' },
 };
 
-const SECRET_KEY = /token|password|passwd|pass$|secret|auth|session|cookie|pin$|otp|profile|msisdn|phone|mobile|user_?id|customer|e_?mail|account|first_?name|last_?name|surname|full_?name|nick|national|id_?number|dob|birth|address|ip_?addr|device/i;
+const SECRET_KEY = /token|password|passwd|pass$|secret|auth|session|cookie|pin$|otp|profile|msisdn|phone|mobile|user_?id|customer|e_?mail|account|first_?name|last_?name|surname|full_?name|nick|national|id_?number|dob|birth|address|ip_?addr|device|^ip$|^usr$|^user$/i; // usr/user: whole account blocks (Betgr8 sends name and IP inside)
 const PRIVATE_PATH = /account|profile|user|wallet|balance|kyc|login|logout|auth|register|deposit|withdraw|transaction|statement|bonus|referr|notification|message|inbox|otp|verify|password/i;
 const PHONE = /(?:\+?254|\b0)[17]\d{8}\b/g;
 const TOKENISH = /^(eyJ[\w-]+\.[\w-]+\.[\w-]+|[A-Za-z0-9+/_-]{40,}={0,2})$/;
