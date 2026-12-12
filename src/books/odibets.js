@@ -86,13 +86,7 @@ export class OdiBetsSite {
     const [page] = await this.browser.pages();
     this.page = page ?? (await this.browser.newPage());
     this.page.on('dialog', (d) => d.accept().catch(() => {}));
-    // the login: OdiBets' own pages send it as an "authorization" header (never logged or saved)
-    this.page.on('request', (req) => {
-      try {
-        const h = req.headers().authorization;
-        if (h && /(^|\.)odibets\.com$/.test(new URL(req.url()).hostname)) this.auth = h;
-      } catch { /* ignore */ }
-    });
+    this.watch(this.page);
     await this.page.goto(ODIBETS_HOME, { waitUntil: 'domcontentloaded', timeout: this.timeoutMs }).catch((e) => this.log.warn?.(`odibets: ${e.message}`));
     return this.page;
   }
@@ -163,11 +157,49 @@ export class OdiBetsSite {
     return data;
   }
 
-  /** The login header, waiting up to `waitMs` for the site's own requests to show it. Null = not logged in. */
+  /** The login: OdiBets' own pages send it as an "authorization" header (never logged or saved). */
+  watch(page) {
+    page.on('request', (req) => {
+      try {
+        const h = req.headers().authorization;
+        if (h && /(^|\.)odibets\.com$/.test(new URL(req.url()).hostname)) { this.auth = h; this.authAt = Date.now(); }
+      } catch { /* ignore */ }
+    });
+  }
+
+  /**
+   * The login header, waiting up to `waitMs` for the site's own requests to show it. If none came,
+   * OdiBets' page is opened again once (at most once a minute) before saying so. Null = not logged in.
+   */
   async login({ waitMs = 15000 } = {}) {
     await this.start();
     for (let t = 0; !this.auth && t < waitMs; t += 500) await new Promise((r) => setTimeout(r, 500));
+    if (!this.auth && Date.now() - (this.reloadedAt ?? 0) > 60_000) await this.refresh({ waitMs });
     return this.auth ?? null;
+  }
+
+  /**
+   * Opens OdiBets' home page in a second tab of the same browser (same saved login), so the site's own
+   * scripts use the login and send it again (a renewed one included), then closes the tab. A second tab
+   * so a price check or bet running on the main page is never interrupted.
+   */
+  async refresh({ waitMs = 15000 } = {}) {
+    this.reloadedAt = Date.now();
+    await this.start();
+    const tab = await this.browser.newPage();
+    try {
+      tab.on('dialog', (d) => d.accept().catch(() => {}));
+      this.watch(tab);
+      const from = Date.now();
+      await tab.goto(ODIBETS_HOME, { waitUntil: 'domcontentloaded', timeout: this.timeoutMs }).catch((e) => this.log.warn?.(`odibets: ${e.message}`));
+      for (let t = 0; !(this.authAt >= from) && t < waitMs; t += 500) await new Promise((r) => setTimeout(r, 500));
+    } finally { await tab.close().catch(() => {}); }
+  }
+
+  /** Keeps the login in use (see refresh), then reads the balance with it. */
+  async keepAlive() {
+    await this.refresh().catch((e) => this.log.warn?.(`odibets: ${e.message}`));
+    return this.balance();
   }
 
   /**
@@ -183,6 +215,7 @@ export class OdiBetsSite {
       try { const res = await fetch(url, { headers: { accept: 'application/json', authorization: auth } }); return { status: res.status, json: await res.json().catch(() => null) }; }
       catch (e) { return { status: 0, json: null }; }
     }, PROFILE_URL, auth);
+    if (r.status === 401 || r.status === 403) { this.auth = null; return { amount: null, reason: 'not logged in' }; } // refused: never used again
     if (r.status !== 200 || !r.json) return { amount: null, reason: `profile HTTP ${r.status}` };
     const hits = balanceFields(r.json);
     const pick = hits.find((h) => h.main) ?? hits[0];
@@ -194,13 +227,15 @@ export class OdiBetsSite {
     const page = await this.start();
     const auth = await this.login();
     if (!auth) return { status: 401, json: null, text: 'not logged in' };
-    return page.evaluate(async (url, body, auth) => {
+    const r = await page.evaluate(async (url, body, auth) => {
       try {
         const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json', authorization: auth }, body: JSON.stringify(body) });
         const text = await res.text();
         try { return { status: res.status, json: JSON.parse(text) }; } catch { return { status: res.status, json: null, text: text.slice(0, 200) }; }
       } catch (e) { return { status: 0, json: null, text: String(e.message ?? e) }; }
     }, url, body, auth);
+    if ((r.status === 401 || r.status === 403) && this.auth === auth) this.auth = null; // refused: never used again
+    return r;
   }
 
   async close() {

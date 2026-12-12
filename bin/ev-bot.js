@@ -229,15 +229,29 @@ async function scan() {
     feeds.push({ name: 'odibets', attach: (evs, now) => attachOdiBets(evs, site, now, tag) });
     s.ownFeedBooks = [...new Set([...(s.ownFeedBooks ?? []), 'odibets'])];
     // its balance: read now and with the hourly checks (shown on the dashboard; unaffordable bets skipped)
-    const readOdiBalance = async () => {
-      const b = await site.balance().catch((e) => ({ amount: null, reason: e.message }));
-      if (b.amount == null) return tag.warn(`odibets balance: ${b.reason}${b.reason === 'not logged in' ? ' - run: node bin/ev-bot.js login odibets (with the bot stopped)' : ''}`);
+    // logged out: one message when it happens and one when it's back (not one per check)
+    let odiOut = false;
+    const odiTell = (t) => { try { Promise.resolve(notifier.sendText(`[odibets] ${t}`)).catch(() => {}); } catch { /* ignore */ } };
+    const readOdiBalance = async ({ keepAlive = false } = {}) => {
+      const b = await (keepAlive ? site.keepAlive() : site.balance()).catch((e) => ({ amount: null, reason: e.message }));
+      if (b.amount == null) {
+        if (b.reason === 'not logged in' && !odiOut) {
+          odiOut = true;
+          odiTell('logged out - no OdiBets bets until you log in again (stop the bot, run: node bin/ev-bot.js login odibets, start it again)');
+        }
+        return tag.warn(`odibets balance: ${b.reason}${b.reason === 'not logged in' ? ' - run: node bin/ev-bot.js login odibets (with the bot stopped)' : ''}`);
+      }
+      if (odiOut) { odiOut = false; odiTell(`logged in again - balance KES ${b.amount}`); }
       odStore.data.balance = { amount: b.amount, at: new Date().toISOString() };
       odStore.save();
       tag.info(`odibets balance: KES ${b.amount}`);
     };
     accounts.push({ name: 'odibets', s: odS, store: odStore, log: tag, executor: odEx, close: () => site.close(), readBalance: readOdiBalance });
     await readOdiBalance(); // now, not only at the hourly check, so the dashboard shows it from the start
+    // keep the OdiBets login in use so it doesn't lapse while the bot waits for games (ODIBETS_KEEPALIVE_MINUTES, 0 = off)
+    if (s.odibetsKeepAliveMinutes > 0) {
+      setInterval(() => { readOdiBalance({ keepAlive: true }).catch(() => {}); }, Math.max(5, s.odibetsKeepAliveMinutes) * 60_000).unref();
+    }
     tag.info(`${odS.betikaLive ? 'LIVE - real bets will be placed' : 'DRY RUN - prices checked, bets never sent'} | stake ${odS.betikaFixedStake || 'Kelly'}`
       + ` | max ${odS.betikaMaxBetsPerDay} bets / KES ${odS.betikaDailyStakeLimit} a day`);
   }

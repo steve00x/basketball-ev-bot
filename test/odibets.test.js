@@ -97,3 +97,29 @@ test('OdiBets balance: only a balance-named field of the profile is read', async
   site.login = async () => null;
   assert.equal((await site.balance()).reason, 'not logged in');
 });
+
+test('OdiBets login kept in use: a refused login is dropped, the page is opened again in a second tab', async () => {
+  const { OdiBetsSite } = await import('../src/books/odibets.js');
+  const site = new OdiBetsSite({ log: quiet });
+  let status = 401, tabs = 0, closed = 0;
+  site.auth = 'Bearer old';
+  site.start = async () => ({ evaluate: async () => ({ status, json: status === 200 ? { balance: 55 } : null }) });
+  assert.equal((await site.balance()).reason, 'not logged in');
+  assert.equal(site.auth, null);                                   // the refused login is not used again
+  // keepAlive: a second tab picks up the site's renewed login, then closes; the balance is read with it
+  site.browser = { newPage: async () => {
+    tabs++;
+    const handlers = {};
+    return { on: (ev, fn) => { handlers[ev] = fn; },
+      goto: async () => { handlers.request?.({ headers: () => ({ authorization: 'Bearer new' }), url: () => 'https://accounts-api.apps.odibets.com/x' }); },
+      close: async () => { closed++; } };
+  } };
+  status = 200;
+  assert.deepEqual(await site.keepAlive(), { amount: 55 });
+  assert.equal(site.auth, 'Bearer new');
+  assert.deepEqual([tabs, closed], [1, 1]);
+  // login() with nothing seen opens the page again only once a minute
+  site.auth = null; site.reloadedAt = Date.now();
+  assert.equal(await site.login({ waitMs: 0 }), null);
+  assert.equal(tabs, 1);
+});

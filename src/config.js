@@ -161,6 +161,7 @@ export const DEFAULTS = Object.freeze({
   odibetsMaxBetsPerDay: 10,
   odibetsDailyStakeLimit: 2000,
   odibetsSessionDir: '.odibets-session',
+  odibetsKeepAliveMinutes: 15,  // open OdiBets' page this often so the login stays in use (0 = off)
   odibetsStorePath: 'ev-bot-store-odibets.json',
   sportpesa: false,            // also bet on SportPesa (needs: node bin/ev-bot.js record sportpesa, logged in once)
   sportpesaLive: false,        // real SportPesa bets (dry runs otherwise)
@@ -319,6 +320,7 @@ export function settingsFromEnv(dotenv = '.env', overrides = {}) {
     odibetsMaxBetsPerDay: num('ODIBETS_MAX_BETS_PER_DAY', d.odibetsMaxBetsPerDay),
     odibetsDailyStakeLimit: num('ODIBETS_DAILY_STAKE_LIMIT', d.odibetsDailyStakeLimit),
     odibetsSessionDir: str('ODIBETS_SESSION_DIR', d.odibetsSessionDir),
+    odibetsKeepAliveMinutes: num('ODIBETS_KEEPALIVE_MINUTES', d.odibetsKeepAliveMinutes),
     odibetsStorePath: str('ODIBETS_STORE_PATH', d.odibetsStorePath),
     sportpesa: bool('SPORTPESA', d.sportpesa),
     sportpesaLive: bool('SPORTPESA_LIVE', d.sportpesaLive),
