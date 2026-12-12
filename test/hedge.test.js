@@ -413,3 +413,19 @@ test('auto-hedge early (55%): a bet going worse than when placed is hedged once 
   assert.equal(await run(2.2, 2.0, 1.75), 0);  // placed at 2.20 (about 55% to lose): 53% now is no worse - left alone
   assert.equal(await run(2.2, 3.0, 1.35), 1);  // ...but at about 69% to lose it is hedged
 });
+
+test('auto-hedge says why it left a live bet alone (logs/hedge-decisions.log): once per reason, again only after 10 min', async () => {
+  const t = setup({ bets: [bet({ odds: 1.4 })] });
+  t.mb.feed.liveMatches = async () => [memphisLive];
+  t.mb.feed.matchMarkets = async () => [btn('1ST QUARTER - TOTAL', 'OVER 55.5', 2.5), btn('1ST QUARTER - TOTAL', 'UNDER 55.5', 1.5)];
+  await t.mb.watchHedges();
+  await t.mb.watchHedges();
+  assert.equal(t.placed.length, 0);
+  assert.equal(t.mb.skipLines.length, 1); // the same reason is not repeated
+  assert.match(t.mb.skipLines[0], /\[main\] Under 55\.5 \(1st quarter\) \(Memphis vs San Antonio, KES 40 @ 1\.4\) \| Memphis 30-22 San Antonio, 1st quarter 09:30 \| not hedged: still in it: Betika gives it 63% to win - hedged once it is 55% to lose/);
+  // Betika takes the line off: a new reason, noted at once
+  t.mb.feed.matchMarkets = async () => [btn('1ST QUARTER - TOTAL', 'OVER 58.5', 1.5), btn('1ST QUARTER - TOTAL', 'UNDER 58.5', 2.5)];
+  await t.mb.watchHedges();
+  assert.equal(t.mb.skipLines.length, 2);
+  assert.match(t.mb.skipLines[1], /not hedged: Betika has no "OVER 55\.5" right now \(it has OVER 58\.5, UNDER 58\.5\)/);
+});

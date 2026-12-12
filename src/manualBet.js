@@ -10,6 +10,8 @@
 // anything else is matched word by word against Betika's market names and buttons, and the preview
 // shows Betika's own market and button so you can check it before you confirm.
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { SPORTS } from './sports.js';
 import { teamSimilarity } from './teamMatch.js';
 import { gameOf, hedgeRows, liveBoard, loseChance, openBets, pickOfBet, planGroup, planHedge, processing, runningBets, sportOf } from './hedge.js';
@@ -493,7 +495,16 @@ export class ManualBets {
     const mine = this.s.autoHedge && !this.state.stopped ? all.filter((b) => (!b.manual || this.s.autoHedgeTyped !== false) && b.status === 'placed' && SPORTS[sportOf(b)]) : [];
     if (!open.length && !mine.length) return null;
     const plans = await this.hedgePlans([...new Set([...open, ...mine])]);
-    if (mine.length) await this.autoHedge(plans.filter((p) => p.hedge && !p.group && mine.includes(p.bet)));
+    if (mine.length) {
+      // live bets the auto-hedge can't even consider: why (no price on Betika, the line moved, two bets on one market)
+      for (const p of plans) {
+        if (p.hedge && !p.group) continue;
+        for (const b of p.bets ?? [p.bet]) {
+          if (mine.includes(b)) this.noteSkip(b, p.rec, p.group ? 'two or more bets on the same market - hedged together by tap only' : p.reason ?? 'no hedge on Betika');
+        }
+      }
+      await this.autoHedge(plans.filter((p) => p.hedge && !p.group && mine.includes(p.bet)));
+    }
     if (!this.alerts) return null;
     const staked = (p) => (p.bets ?? [p.bet]).reduce((t, b) => t + b.stake, 0);
     // worth a tap: a lock of at least KES 5 and 5% of the stake, or a basketball total running against you
@@ -533,6 +544,29 @@ export class ManualBets {
   }
 
   /**
+   * Why the auto-hedge left a live bet alone, kept in logs/hedge-decisions.log (it survives restarts): one line when the
+   * reason changes, else at most every 10 minutes per bet. Ask "why didn't it hedge?" and the answer is there.
+   */
+  noteSkip(b, rec, why) {
+    if (!rec?.live || !why) return;
+    const now = +this.clock();
+    this.skipNoted ??= new Map();
+    const last = this.skipNoted.get(b.key);
+    if (last && last.why === why && now - last.at < 10 * 60_000) return;
+    this.skipNoted.set(b.key, { why, at: now });
+    const where = [rec.score && `${rec.home} ${String(rec.score).replace(':', '-')} ${rec.away}`, [rec.period, rec.clock].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+    const line = `${new Date(now).toISOString()} [${this.s.account ?? 'main'}] ${b.selection} (${b.matchup}, KES ${b.stake} @ ${b.odds ?? b.expectedOdds})${where ? ` | ${where}` : ''} | not hedged: ${why}\n`;
+    (this.skipLines ??= []).push(line);
+    if (this.skipLines.length > 200) this.skipLines.shift();
+    if (this.store?.path === ':memory:') return; // tests: kept in memory only
+    try {
+      const file = this.s.hedgeLogPath ?? path.join('logs', 'hedge-decisions.log');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.appendFileSync(file, line);
+    } catch (e) { this.log.warn?.(`hedge log: ${e.message}`); }
+  }
+
+  /**
    * Auto-hedge: confirmed bets (the bot's own, and your typed ones unless AUTO_HEDGE_TYPED=false) on games in play that Betika's live prices now give little chance
    * (AUTO_HEDGE_MIN_LOSE_CHANCE), hedged without asking when that saves at least AUTO_HEDGE_MIN_SAVE of the stake
    * with a hedge stake of at most AUTO_HEDGE_MAX_STAKE_X times it. Same daily limits; each bet tried at most every 2 min.
@@ -549,21 +583,25 @@ export class ManualBets {
       const lock = s.autoLock !== false && p.size.locked >= Math.max(5, (s.autoLockMinProfit ?? 0.1) * b.stake)
         && p.size.stake <= (s.autoLockMaxStakeX ?? 3) * b.stake;
       if (!lock) {
-        if (lose == null || lose < s.autoHedgeMinLoseChance) continue;
+        const pc = (x) => `${Math.round(x * 100)}%`;
+        const skip = (why) => this.noteSkip(b, p.rec, why);
+        if (lose == null) { skip(`Betika has no price for the bet's own side, so its chance can't be told (hedge ${p.hedge.label} @ ${p.hedge.odds})`); continue; }
+        if (lose < s.autoHedgeMinLoseChance) { skip(`still in it: Betika gives it ${pc(1 - lose)} to win - hedged once it is ${pc(s.autoHedgeMinLoseChance)} to lose`); continue; }
         // and it must be going worse than when it was placed (its odds then, plus 10 points): an underdog bet
         // starts out more likely to lose than not, and hedging it at once would only undo a fresh bet
         const odds = b.odds ?? b.expectedOdds;
-        if (odds > 1 && lose < Math.min(0.95, 1 - 1 / odds + 0.1)) continue;
-        if (p.size.locked + b.stake < s.autoHedgeMinSave * b.stake) continue; // saves too little: the bet is all but lost
-        if (p.size.stake > s.autoHedgeMaxStakeX * b.stake) continue;
+        const bar = Math.min(0.95, 1 - 1 / odds + 0.1);
+        if (odds > 1 && lose < bar) { skip(`${pc(lose)} to lose, but it was about ${pc(1 - 1 / odds)} when placed @ ${odds} - hedged once it is ${pc(bar)} to lose`); continue; }
+        if (p.size.locked + b.stake < s.autoHedgeMinSave * b.stake) { skip(`all but lost: a hedge @ ${p.hedge.odds} would save only ${pc(Math.max(0, (p.size.locked + b.stake) / b.stake))} of the stake (needs ${pc(s.autoHedgeMinSave)})`); continue; }
+        if (p.size.stake > s.autoHedgeMaxStakeX * b.stake) { skip(`the hedge would need KES ${p.size.stake}, over ${s.autoHedgeMaxStakeX}x the KES ${b.stake} bet`); continue; }
       }
       if (now - (this.autoTried.get(b.key) ?? 0) < 2 * 60_000) continue;
       this.autoTried.set(b.key, now);
       const why = this.check(p.size.stake);
-      if (why) { this.log.info?.(`auto-hedge: ${b.selection} (${b.matchup}) not hedged - ${why}`); continue; }
+      if (why) { this.log.info?.(`auto-hedge: ${b.selection} (${b.matchup}) not hedged - ${why}`); this.noteSkip(b, p.rec, why); continue; }
       // NBA: Sportradar's live score as a second opinion (not hedged if the game is over or Betika's feed is behind)
       const sr = this.radar?.enabled && isNba(p.rec) ? await this.radar.confirm(p.rec) : null;
-      if (sr && !sr.ok) { this.log.info?.(`auto-hedge: ${b.selection} (${b.matchup}) not hedged - ${sr.why} (${sr.note})`); continue; }
+      if (sr && !sr.ok) { this.log.info?.(`auto-hedge: ${b.selection} (${b.matchup}) not hedged - ${sr.why} (${sr.note})`); this.noteSkip(b, p.rec, `${sr.why} (${sr.note})`); continue; }
       this.log.info?.(lock
         ? `auto-hedge: ${b.selection} (${b.matchup}) is going well - locking +KES ${Math.round(p.size.locked)} either way: ${p.hedge.label} @ ${p.hedge.odds}, KES ${p.size.stake}`
         : `auto-hedge: ${b.selection} (${b.matchup}) has about ${Math.round((1 - lose) * 100)}% to win - hedging ${p.hedge.label} @ ${p.hedge.odds}, KES ${p.size.stake}`);
