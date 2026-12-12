@@ -305,3 +305,19 @@ test('Betika reads retry an empty or cut-off reply, a 5xx or a dropped connectio
   await assert.rejects(bad.getJson('https://api.betika.com/x', { waitMs: 1 }), /HTTP 404/);
   assert.equal(calls, 1);
 });
+
+test('Kelly stake on the account\'s real balance: scaled from BANKROLL, raised to the minimum with KELLY_ROUND_UP, capped at the max', () => {
+  const mk = (o = {}, balance = null) => {
+    const store = new Store(':memory:');
+    if (balance != null) store.data.balance = { amount: balance, at: '2026-12-01T00:00:00Z' }; // old reading still counts
+    return new BetikaExecutor(makeSettings({ bankroll: 10000, betikaMinStake: 40, betikaMaxStake: 500, betikaFixedStake: 0, ...o }), { placeBet: async () => ({}) }, store, { log: quiet });
+  };
+  const opp = { stake: 110 }; // sized by the scan on BANKROLL 10000
+  assert.equal(mk({}, 904).kellyStake(opp), 9);                                   // 110 x 904/10000
+  assert.equal(mk({ kellyRoundUp: true }, 904).kellyStake(opp), 40);              // raised to the minimum
+  assert.equal(mk({ kellyRoundUp: true }, 50000).kellyStake(opp), 500);           // 550, capped at BETIKA_MAX_STAKE
+  assert.equal(mk({}, 20000).kellyStake(opp), 220);
+  assert.equal(mk({}).kellyStake(opp), 110);                                      // no balance read yet: BANKROLL
+  assert.equal(mk({ kellyBankroll: 'fixed' }, 904).kellyStake(opp), 110);         // KELLY_BANKROLL=fixed
+  assert.equal(mk({ kellyRoundUp: true }, 904).kellyStake({ stake: 0 }), 0);      // no edge: never raised
+});

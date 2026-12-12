@@ -65,11 +65,24 @@ export class BetikaExecutor {
     return null;
   }
 
+  /**
+   * The Kelly stake for this account. The scan sizes each bet on BANKROLL; with KELLY_BANKROLL=balance (the default)
+   * it is scaled to this account's real balance - Betika's / OdiBets' last reading, however old - so stakes grow and
+   * shrink with the money that is there (BANKROLL only until a balance has been read). Capped at BETIKA_MAX_STAKE;
+   * under the minimum it is raised to it with KELLY_ROUND_UP=true, else skipped (stake_too_small). 0 = no edge.
+   */
+  kellyStake(opp) {
+    const bal = this.store.data.balance?.amount;
+    const bank = this.s.kellyBankroll !== 'fixed' && bal != null && bal >= 0 ? bal : this.s.bankroll;
+    let k = this.s.bankroll > 0 ? (opp.stake ?? 0) * (bank / this.s.bankroll) : 0;
+    if (!(k > 0)) return 0;
+    if (this.s.kellyRoundUp && k < this.s.betikaMinStake) k = this.s.betikaMinStake;
+    return Math.floor(Math.min(k, this.s.betikaMaxStake));
+  }
+
   async execute(opp) {
     // BETIKA_FIXED_STAKE: same stake on every bet (ignores the Kelly size and BETIKA_MAX_STAKE).
-    const stake = this.s.betikaFixedStake > 0
-      ? Math.floor(this.s.betikaFixedStake)
-      : Math.floor(Math.min(opp.stake, this.s.betikaMaxStake));
+    const stake = this.s.betikaFixedStake > 0 ? Math.floor(this.s.betikaFixedStake) : this.kellyStake(opp);
     const skip = this.check(opp, stake);
     if (skip) {
       if (!['not_this_book', 'already_bet', 'stopped_by_you'].includes(skip)) this.log.info?.(`${this.book}: skip ${selection(opp)} (${skip})`);

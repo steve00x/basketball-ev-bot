@@ -95,6 +95,8 @@ export const DEFAULTS = Object.freeze({
   bankroll: 1000,
   kellyFraction: 0.25,
   maxStakePct: 0.02,
+  kellyBankroll: 'balance',     // Kelly sizes on each account's real balance (its last reading); 'fixed' = BANKROLL
+  kellyRoundUp: false,         // a Kelly stake under the minimum: placed at the minimum (true) or skipped (false)
   pollSeconds: 300,
   storePath: 'ev-bot-store.json',
   discordWebhookUrl: '',
@@ -251,6 +253,8 @@ export function settingsFromEnv(dotenv = '.env', overrides = {}) {
     bankroll: num('BANKROLL', d.bankroll),
     kellyFraction: num('KELLY_FRACTION', d.kellyFraction),
     maxStakePct: num('MAX_STAKE_PCT', d.maxStakePct),
+    kellyBankroll: str('KELLY_BANKROLL', d.kellyBankroll).toLowerCase() === 'fixed' ? 'fixed' : 'balance',
+    kellyRoundUp: bool('KELLY_ROUND_UP', d.kellyRoundUp),
     pollSeconds: num('POLL_SECONDS', d.pollSeconds),
     storePath: str('STORE_PATH', d.storePath),
     discordWebhookUrl: str('DISCORD_WEBHOOK_URL', ''),
