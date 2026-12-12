@@ -134,6 +134,7 @@ export const DEFAULTS = Object.freeze({
   liveBetting: false,          // scan games in progress
   liveBetsLive: false,         // place real in-play bets (dry run otherwise, even if BETIKA_LIVE=true)
   liveSports: ['basketball', 'soccer'],
+  liveLeagues: [],             // live scans only for these leagues (e.g. basketball_nba,basketball_ncaab); empty = every league of LIVE_SPORTS
   livePollSeconds: 45,
   liveIdleCheckSeconds: 600,   // how often to look for games in progress when none are on
   liveMinEv: 0.05,
@@ -307,6 +308,7 @@ export function settingsFromEnv(dotenv = '.env', overrides = {}) {
     liveBetting: bool('LIVE_BETTING', d.liveBetting),
     liveBetsLive: bool('LIVE_BETS_LIVE', d.liveBetsLive),
     liveSports: list('LIVE_SPORTS', d.liveSports).map((x) => x.toLowerCase()),
+    liveLeagues: list('LIVE_LEAGUES', d.liveLeagues).map((x) => x.toLowerCase()),
     livePollSeconds: num('LIVE_POLL_SECONDS', d.livePollSeconds),
     liveIdleCheckSeconds: num('LIVE_IDLE_CHECK_SECONDS', d.liveIdleCheckSeconds),
     liveMinEv: num('LIVE_MIN_EV', d.liveMinEv),

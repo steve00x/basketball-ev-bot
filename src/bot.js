@@ -188,7 +188,9 @@ export async function fetchLiveEvents(api, s, log = console) {
   const { apiBooks } = bookPlan(s);
   const now = Date.now();
   const inWindow = (t) => t <= now && now - t <= s.liveMaxHoursSinceStart * 3600_000;
-  const keys = (await resolveKeys(api, s, log)).filter((k) => s.liveSports.includes(sportGroup(k)));
+  // LIVE_LEAGUES: live credits only on those leagues (each live league costs credits every LIVE_POLL_SECONDS)
+  const keys = (await resolveKeys(api, s, log)).filter((k) => s.liveSports.includes(sportGroup(k))
+    && (!s.liveLeagues?.length || s.liveLeagues.includes(k)));
   const all = [];
   for (const key of keys) {
     try {
