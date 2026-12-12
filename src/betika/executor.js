@@ -3,6 +3,7 @@ import { beforeTax } from '../oddsMath.js';
 import { dedupeKey, matchup, selection } from '../scanner.js';
 import { betikaPick } from './odds.js';
 import { botState } from '../dashboard.js';
+import { playerAlreadyBet } from '../props.js';
 
 // Statuses that may have taken money: these count toward the daily limits.
 const LIVE_STATUSES = new Set(['placed', 'unknown']);
@@ -37,6 +38,7 @@ export class BetikaExecutor {
     if (opp.book !== this.book) return 'not_this_book';
     if (!this.pickFor(opp)) return 'unsupported_market';
     if (this.store.hasBet(dedupeKey(opp))) return 'already_bet';
+    if (playerAlreadyBet(this.store.data.bets, opp)) return 'player_already_bet'; // one prop per player per game
     if (stake < this.s.betikaMinStake) return 'stake_too_small';
     // a recent balance (Betika's own reading, or its "usable balance" in a rejection) below the stake:
     // don't open the bet slip for a bet Betika will refuse. Trusted for 20 minutes, so a deposit shows up soon.
@@ -148,6 +150,7 @@ export class BetikaExecutor {
       grade: { sport: opp.sport, eventId: opp.eventId, commenceTime: opp.commenceTime ? new Date(opp.commenceTime).toISOString() : null,
         homeTeam: opp.homeTeam, awayTeam: opp.awayTeam, market: opp.market, outcome: opp.outcome, point: opp.point ?? null,
         description: opp.description ?? null, code: opp.code ?? null, winningsTax: opp.winningsTax ?? 0,
+        ...(opp.playerId ? { playerId: opp.playerId } : {}),
         ...(opp.rule ? { rule: opp.rule } : {}) },
     });
 

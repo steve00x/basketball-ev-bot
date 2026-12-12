@@ -203,6 +203,12 @@ export const DEFAULTS = Object.freeze({
   oddsPapiTournaments: [],
   oddsPapiSports: ['basketball', 'soccer'],
   oddsPapiCachePath: 'oddspapi-cache.json',
+  playerProps: false,          // basketball player props: Pinnacle (OddsPapi) vs Betgr8, see src/props.js
+  propsMinEv: 0.06,            // props need this edge (Pinnacle's prop prices are less certain)
+  propsTournaments: [132],     // OddsPapi leagues fetched for props (132 = NBA)
+  propsWindowMinutes: 120,     // fetch props when a game of those leagues starts within this many minutes
+  propsIntervalMinutes: 90,    // ... at most this often
+  propsMaxRequestsPerDay: 4,   // ... and at most this many OddsPapi requests a day (free plan: 250 a month)
   teamTotalsMinEv: 0.04,
   teamTotalsMaxDistance: 4,
   // Faster scans shortly before games start (0 = off). Only leagues with games in the window are fetched.
@@ -370,6 +376,12 @@ export function settingsFromEnv(dotenv = '.env', overrides = {}) {
     oddsPapiSports: list('ODDSPAPI_SPORTS', d.oddsPapiSports).map((x) => x.toLowerCase()),
     soccer: bool('SOCCER', true),
     oddsPapiCachePath: str('ODDSPAPI_CACHE_PATH', d.oddsPapiCachePath),
+    playerProps: bool('PLAYER_PROPS', d.playerProps),
+    propsMinEv: num('PROPS_MIN_EV', d.propsMinEv),
+    propsTournaments: list('PROPS_TOURNAMENTS', d.propsTournaments.map(String)).map(Number),
+    propsWindowMinutes: num('PROPS_WINDOW_MINUTES', d.propsWindowMinutes),
+    propsIntervalMinutes: num('PROPS_INTERVAL_MINUTES', d.propsIntervalMinutes),
+    propsMaxRequestsPerDay: num('PROPS_MAX_REQUESTS_PER_DAY', d.propsMaxRequestsPerDay),
     teamTotalsMinEv: num('TEAM_TOTALS_MIN_EV', d.teamTotalsMinEv),
     teamTotalsMaxDistance: num('TEAM_TOTALS_MAX_DISTANCE', d.teamTotalsMaxDistance),
     fastScanMinutes: num('FAST_SCAN_MINUTES', d.fastScanMinutes),

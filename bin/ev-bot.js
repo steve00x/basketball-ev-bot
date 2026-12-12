@@ -26,6 +26,7 @@ import { OdiBetsClient, OdiBetsSite, attachOdiBets, odibetsPickFor } from '../sr
 import { Betgr8Client, Betgr8Site, attachBetgr8, betgr8PickFor } from '../src/books/betgr8.js';
 import { attachBetikaOdds } from '../src/betika/odds.js';
 import { settlePending } from '../src/settle.js';
+import { propsDue, settleProps } from '../src/props.js';
 import { applyHistory, historyShape, matchHistory, statusWords } from '../src/betika/history.js';
 import { historyBets, openBets, quickCheck, resultLine, settleUnconfirmed } from '../src/betika/unconfirmed.js';
 import { backupStores } from '../src/backup.js';
@@ -354,10 +355,11 @@ async function scan() {
         pausedUntil: a.executor?.pausedUntil ? new Date(a.executor.pausedUntil).toISOString() : null,
         halted: a.executor?.halted ? (a.executor.haltReason ?? 'stake mismatch') : null }]));
     };
-    let papi = null, lastPapi = 0;
+    let papi = null, lastPapi = 0, lastProps = 0;
     if (s.oddsPapiKey) {
       papi = new OddsPapi(s.oddsPapiKey, { cachePath: s.oddsPapiCachePath, log });
       log.info(`oddspapi: on - used when The Odds API finds fewer than ${s.oddsPapiWhenFewerThan} +EV bets, at most every ${s.oddsPapiMinIntervalMinutes} min`);
+      if (s.playerProps) log.info(`player props: on - Pinnacle NBA props within ${s.propsWindowMinutes} min of tip-off (at most ${s.propsMaxRequestsPerDay} OddsPapi requests a day), min edge ${(s.propsMinEv * 100).toFixed(0)}%, one per player per game, settled from Sportradar box scores`);
     }
     const fastGroups = s.fastScanSports;
     let lastFull = 0;
@@ -502,6 +504,23 @@ async function scan() {
             log.warn(`oddspapi: ${e instanceof OddsPapiError ? e.message : (e.stack ?? e)}`);
           }
         }
+        // Player props (PLAYER_PROPS=true): Pinnacle's NBA props from OddsPapi shortly before tip-off - at most every
+        // PROPS_INTERVAL_MINUTES and PROPS_MAX_REQUESTS_PER_DAY a day (kept in the bet log, so restarts don't reset it)
+        if (papi && s.playerProps && kind === 'full' && !papi.quotaGone && Date.now() - lastProps >= s.propsIntervalMinutes * 60_000
+            && propsDue(events, s, store)) {
+          lastProps = Date.now();
+          const day = new Date().toDateString();
+          store.data.propsRequests = { day, n: (store.data.propsRequests?.day === day ? store.data.propsRequests.n : 0) + 1 };
+          store.save();
+          try {
+            const extra = await papi.fetchProps(s);
+            const m = mergeEvents(events, extra, { similarity: teamSimilarity, groupOf: (k) => sportGroup(k) });
+            log.info(`player props: Pinnacle props for ${m.joined + m.added} games (${store.data.propsRequests.n}/${s.propsMaxRequestsPerDay} requests today) - checking Betgr8's lines`);
+            track(await runCycle({ events: m.events, s, store, notifier, betika, executor, log, steam, decorate: tagOpener, executors, feeds }), 'player props');
+          } catch (e) {
+            log.warn(`player props: ${e instanceof OddsPapiError ? e.message : (e.stack ?? e)}`);
+          }
+        }
       } catch (e) {
         log.error(`cycle failed: ${e.stack ?? e}`);
       }
@@ -510,6 +529,7 @@ async function scan() {
         lastSettle = Date.now();
         for (const a of accounts) {
           try { await settlePending(api, a.store, a.log); } catch (e) { a.log.warn(`settle: ${e.message}`); }
+          if (radar) { try { await settleProps(radar, a.store, a.log); } catch (e) { a.log.warn(`settle props: ${e.message}`); } }
         }
         // Betika's own record of placed bets (status and payout), read from My Bets
         for (const a of accounts) {

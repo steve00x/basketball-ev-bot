@@ -12,6 +12,7 @@
 //  - 429 RATE_LIMITED (wait retryMs) vs 429 REQUEST_LIMIT_EXCEEDED (quota gone)
 import fs from 'node:fs';
 import { SPORTS } from './sports.js';
+import { PROP_BY_PAPI } from './props.js';
 
 export const ODDSPAPI_BASE = 'https://api.oddspapi.io/v4';
 export const PINNACLE_SLUG = 'pinnacle+30';
@@ -63,7 +64,7 @@ export function sportKeyFor(group, tournament) {
  * Convert odds-by-tournaments fixtures into Odds-API-style events with a "pinnacle" bookmaker.
  * Only live (bookmakerIsActive, not suspended, active) prices are kept; stale ones are dropped.
  */
-export function toEvents(fixtures, { markets, participants, tournaments, groupBySportId, now = new Date() }) {
+export function toEvents(fixtures, { markets, participants, tournaments, groupBySportId, now = new Date(), playerProps = false }) {
   const out = [];
   for (const fx of fixtures ?? []) {
     if (fx.statusId !== 0) continue; // pre-game only
@@ -79,7 +80,24 @@ export function toEvents(fixtures, { markets, participants, tournaments, groupBy
     for (const [marketId, mk] of Object.entries(bk.markets ?? {})) {
       if (mk.marketActive === false) continue;
       const meta = markets[marketId];
-      if (!meta || meta.playerProp) continue;
+      if (!meta) continue;
+      if (meta.playerProp) {
+        // basketball player over/unders (incl. overtime), one outcome per player: "Young, Trae" Over 19.5,
+        // with the player's Sportradar number so sportsbooks' and box scores' players match exactly
+        const ours = playerProps && group === 'basketball' && meta.period === 'result' ? PROP_BY_PAPI[meta.marketType] : null;
+        if (!ours) continue;
+        const names = Object.fromEntries((meta.outcomes ?? []).map((o) => [String(o.outcomeId), String(o.outcomeName)]));
+        for (const [outcomeId, oc] of Object.entries(mk.outcomes ?? {})) {
+          const side = names[outcomeId];
+          if (!/^(over|under)$/i.test(side ?? '')) continue;
+          for (const [playerId, pr] of Object.entries(oc.players ?? {})) {
+            if (!pr || pr.active === false || !(pr.price > 1) || !pr.playerName) continue;
+            (bucket[ours] ??= []).push({ name: /^over$/i.test(side) ? 'Over' : 'Under', price: pr.price, point: Number(meta.handicap),
+              description: String(pr.playerName), playerId: String(playerId) });
+          }
+        }
+        continue;
+      }
       const rule = plan.find((p) => p.type === meta.marketType && p.period === meta.period);
       if (!rule) continue;
       const names = Object.fromEntries((meta.outcomes ?? []).map((o) => [String(o.outcomeId), String(o.outcomeName)]));
@@ -212,6 +230,25 @@ export class OddsPapi {
   }
 
   /** Everything for one scan: Pinnacle events for up to `requests` x 5 leagues. */
+  /**
+   * Player props for PROPS_TOURNAMENTS (default the NBA): one request, Pinnacle's whole market list for those
+   * leagues - its game lines too, so these events are complete on their own.
+   */
+  async fetchProps(s) {
+    const groupBySportId = await this.sportGroups(['basketball']);
+    const sportId = Object.keys(groupBySportId)[0];
+    if (!sportId) return [];
+    const markets = await this.markets();
+    const all = Object.fromEntries((await this.tournaments(sportId)).map((t) => [t.tournamentId, { ...t, sportId: Number(sportId), group: 'basketball' }]));
+    const ids = s.propsTournaments.filter((id) => all[id]).slice(0, 5);
+    if (!ids.length) return [];
+    const participants = await this.participants(sportId);
+    const events = toEvents(await this.oddsByTournaments(ids), { markets, participants, tournaments: all, groupBySportId, playerProps: true });
+    const props = events.reduce((n, e) => n + e.bookmakers[0].markets.filter((m) => m.key.startsWith('player_')).reduce((k, m) => k + m.outcomes.length, 0), 0);
+    this.log.info?.(`oddspapi props: ${events.length} games, ${props} Pinnacle player prices (${ids.map((id) => all[id].tournamentName).join(', ')}) | requests this run: ${this.requestsUsed}`);
+    return events;
+  }
+
   async fetchEvents(s, groups) {
     // Only the sports chosen for OddsPapi (default basketball, soccer), in that priority order
     if (s.oddsPapiSports?.length) groups = s.oddsPapiSports.filter((g) => groups.includes(g));
@@ -226,7 +263,7 @@ export class OddsPapi {
     const events = [];
     for (let i = 0; i < ids.length; i += 5) {
       const fixtures = await this.oddsByTournaments(ids.slice(i, i + 5));
-      events.push(...toEvents(fixtures, { markets, participants, tournaments: all, groupBySportId }));
+      events.push(...toEvents(fixtures, { markets, participants, tournaments: all, groupBySportId, playerProps: !!s.playerProps }));
     }
     this.log.info?.(`oddspapi: ${events.length} Pinnacle events from ${ids.length} leagues `
       + `(${ids.map((id) => all[id].tournamentName).join(', ')}) | requests this run: ${this.requestsUsed}`);

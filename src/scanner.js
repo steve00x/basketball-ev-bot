@@ -2,6 +2,7 @@
 import { anchorFrom, ruleProb, scoreMatrix } from './goalModel.js';
 import * as om from './oddsMath.js';
 import { sportGroup } from './sports.js';
+import { isProp, onePerPlayer } from './props.js';
 
 const outcomeKey = (name, point) => JSON.stringify([name, point]);
 
@@ -26,6 +27,7 @@ export function groupLines(marketKey, outcomes = []) {
     buckets.get(bk).prices.set(outcomeKey(o.name, point), {
       name: o.name, point, price: Number(o.price),
       ...(o.betikaTeam ? { betikaTeam: o.betikaTeam } : {}), ...(o.side ? { side: o.side } : {}), ...(o.code ? { code: o.code } : {}),
+      ...(o.playerId ? { playerId: String(o.playerId) } : {}),
     });
   }
   const lines = new Map();
@@ -136,7 +138,8 @@ export function scanEvent(event, s, now = new Date()) {
         const p = fair.get(k);
         const effective = om.afterTax(o.price, tax); // what you really get paid
         const ev = om.expectedValue(p, effective);
-        if (ev < s.minEv) continue;
+        // player props: Pinnacle's fair price is less certain there, so they need PROPS_MIN_EV (default 6%)
+        if (ev < (isProp(market) ? Math.max(s.minEv, s.propsMinEv ?? 0.06) : s.minEv)) continue;
         opps.push({
           sport: event.sport_key ?? '',
           eventId: event.id,
@@ -146,6 +149,7 @@ export function scanEvent(event, s, now = new Date()) {
           market, description,
           outcome: o.name, point: o.point,
           ...(o.betikaTeam ? { betikaTeam: o.betikaTeam } : {}), ...(o.code ? { code: o.code } : {}),
+          ...(o.playerId ? { playerId: o.playerId } : {}),
           book, bookTitle: title,
           decimal: o.price,
           effectiveDecimal: effective,
@@ -171,7 +175,7 @@ export function scanEvent(event, s, now = new Date()) {
   if (mainTotal && mainSpread && s.teamTotals && sportGroup(event.sport_key ?? '') === 'basketball') {
     opps.push(...scanTeamTotals(event, s, now, start, mainTotal, mainSpread, sharpSet, targetSet, sharpTeamTotals));
   }
-  return withRefs(event, opps);
+  return withRefs(event, onePerPlayer(opps)); // one prop per player per game
 }
 
 const refKey = (book, market, description, outcome, point) => [book, market, description ?? '', outcome, point ?? ''].join('|');

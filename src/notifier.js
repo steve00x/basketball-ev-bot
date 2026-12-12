@@ -1,7 +1,10 @@
 // Alert channels: console (always), Discord webhook, Telegram bot.
 import { matchup, selection } from './scanner.js';
 
-const MARKET_NAMES = { h2h: 'Moneyline', spreads: 'Spread', totals: 'Total', double_chance: 'Double Chance', draw_no_bet: 'Draw No Bet', team_totals: 'Team Total' };
+const MARKET_NAMES = { h2h: 'Moneyline', spreads: 'Spread', totals: 'Total', double_chance: 'Double Chance', draw_no_bet: 'Draw No Bet', team_totals: 'Team Total',
+  player_points: 'Player Points', player_rebounds: 'Player Rebounds', player_assists: 'Player Assists', player_threes: 'Player 3-Pointers',
+  player_pra: 'Player Pts+Reb+Ast', player_pr: 'Player Pts+Reb', player_pa: 'Player Pts+Ast', player_ra: 'Player Reb+Ast',
+  player_steals: 'Player Steals', player_blocks: 'Player Blocks' };
 const titleCase = (s) => s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 
 /** The last 50 messages the bot sent you (bets, hedges, arbs, halts), for the dashboard's Jarvis to read out. */

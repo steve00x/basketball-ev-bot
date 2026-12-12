@@ -80,6 +80,7 @@ export function pendingBets(bets, now = Date.now()) {
   // 1st half / quarter picks can't be graded from final scores: Betika's bet history settles those
   return bets.filter((b) => !b.result && b.grade?.sport && b.grade?.eventId && b.grade?.commenceTime && !String(b.grade.eventId).startsWith('op-')
     && !/_(h1|q1)$/.test(b.grade.market ?? '')
+    && !/^player_/.test(b.grade.market ?? '') // player props: settled from box scores (src/props.js)
     && ((b.live && b.status === 'placed') || dry.has(b))
     && now - new Date(b.grade.commenceTime) >= SETTLE_AFTER_MS);
 }

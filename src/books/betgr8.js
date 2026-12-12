@@ -17,6 +17,7 @@
 // Real bets only with BETGR8_LIVE=true; otherwise a dry run (prices checked, bets never sent).
 import puppeteer from 'puppeteer';
 import { findRow } from '../teamMatch.js';
+import { PROP_BY_BETGR8, plainName } from '../props.js';
 
 export const BETGR8_HOME = 'https://betgr8.com/ke/';
 const API = 'https://ke.api.betgr8.com/api/sb/pal';
@@ -29,7 +30,32 @@ const SESSION_URL = `https://ke.api.betgr8.com/user/checkSession?${Q}`;
 /** "2000_1714@-6.5" -> { market: 2000, sel: 1714, line: -6.5 }; "2300_4" -> line null. */
 export function parseKey(k) {
   const m = /^(\d+)_(\d+)(?:@([-+]?[\d.]+))?$/.exec(String(k));
-  return m ? { market: Number(m[1]), sel: Number(m[2]), line: m[3] != null ? Number(m[3]) : null } : null;
+  if (m) return { market: Number(m[1]), sel: Number(m[2]), line: m[3] != null ? Number(m[3]) : null };
+  // player props: "2039_12@sr:player:3074271_17.5" (market, over/under, the player's Sportradar number, line)
+  const p = /^(\d+)_(\d+)@sr:player:(\d+)_([-+]?[\d.]+)$/.exec(String(k));
+  return p ? { market: Number(p[1]), sel: Number(p[2]), playerId: p[3], line: Number(p[4]) } : null;
+}
+
+/**
+ * Betgr8's basketball player over/unders from one game's prices, as { player_points: [...] } outcomes named
+ * by the player (`names`: Sportradar number -> the name the sharp book uses, so both books' lines match).
+ */
+export function propMarkets(gameId, prices, names = new Map()) {
+  const out = new Map();
+  for (const [key, val] of Object.entries(prices ?? {})) {
+    const price = Number(val?.v);
+    if (!(price > 1)) continue;
+    const p = parseKey(key);
+    const ours = p?.playerId ? PROP_BY_BETGR8[p.market] : null;
+    if (!ours || (p.sel !== 12 && p.sel !== 13)) continue;
+    const own = val.p?.[`sr:player:${p.playerId}`];
+    const name = names.get(p.playerId) ?? own;
+    if (!name) continue;
+    if (!out.has(ours)) out.set(ours, []);
+    out.get(ours).push({ name: p.sel === 12 ? 'Over' : 'Under', point: p.line, description: name, playerId: p.playerId,
+      ...(own && plainName(own) !== plainName(name) ? { bookName: own } : {}), price, ref: { game: String(gameId), key, odds: price } });
+  }
+  return [...out].map(([k, outcomes]) => ({ key: k, outcomes }));
 }
 
 /** A game's price map (`{ key: { v } }`) -> the bot's market format, each outcome with `ref` for the bet slip. */
@@ -171,6 +197,15 @@ export async function attachBetgr8(events, site, now = new Date(), log = console
     if (!hit) continue;
     const [home, away] = hit.swapped ? [ev.away_team, ev.home_team] : [ev.home_team, ev.away_team];
     const markets = toMarkets(hit.row.gameId, hit.row.prices, home, away, sport).map((m) => ({ ...m, last_update: now.toISOString() }));
+    // player props: only when the sharp book has some for this game (one extra request for the game's page)
+    const sharpProps = (ev.bookmakers ?? []).filter((b) => !OWN.includes(b.key)).flatMap((b) => b.markets ?? []).filter((m) => m.key.startsWith('player_'));
+    if (sport === 'basketball' && sharpProps.length && typeof site.game === 'function') {
+      const names = new Map(sharpProps.flatMap((m) => m.outcomes).filter((o) => o.playerId).map((o) => [String(o.playerId), o.description]));
+      try {
+        const g = await gameCached(site, hit.row.gameId, now);
+        if (!g.live) markets.push(...propMarkets(hit.row.gameId, g.prices, names).map((m) => ({ ...m, last_update: now.toISOString() })));
+      } catch (e) { log.warn?.(`betgr8 props: ${e.message}`); }
+    }
     if (!markets.length) continue;
     if (hit.loose && !looksSame(ev, markets)) continue;
     ev.bookmakers = (ev.bookmakers ?? []).filter((b) => b.key !== 'betgr8');
@@ -182,6 +217,16 @@ export async function attachBetgr8(events, site, now = new Date(), log = console
 }
 
 const OWN = ['betika', 'sportpesa', 'odibets', 'betgr8'];
+
+/** One game's page, kept 3 minutes (several scans a few minutes apart reuse it). */
+async function gameCached(site, id, now, ms = 180_000) {
+  site.gameCache ??= new Map();
+  const hit = site.gameCache.get(id);
+  if (hit && +now - hit.at < ms) return hit.g;
+  const g = await site.game(id);
+  site.gameCache.set(id, { at: +now, g });
+  return g;
+}
 function looksSame(ev, markets) {
   const ob = markets.find((m) => m.key === 'h2h');
   const sharp = (ev.bookmakers ?? []).find((b) => !OWN.includes(b.key) && b.markets?.some((x) => x.key === 'h2h'))?.markets.find((x) => x.key === 'h2h');
